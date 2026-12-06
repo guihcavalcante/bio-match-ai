@@ -7,6 +7,7 @@ import {
     escapeHtml,
     buildOraclePrompt,
     buildErrorExplanationPrompt,
+    resolveGeminiApiUrl,
 } from './lib/game-logic.js';
 
 // ==========================================
@@ -476,7 +477,8 @@ async function chamarGemini(prompt, elementId) {
     textBox.innerText = 'Conectando ao núcleo neural do Gemini...';
 
     try {
-        const response = await fetch('/api/gemini', {
+        const apiUrl = resolveGeminiApiUrl(window.location.hostname);
+        const response = await fetch(apiUrl, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ prompt }),
