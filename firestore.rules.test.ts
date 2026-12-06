@@ -5,10 +5,11 @@ import fs from 'node:fs';
 const rules = fs.readFileSync(new URL('./firestore.rules', import.meta.url), 'utf8');
 const blueprint = JSON.parse(fs.readFileSync(new URL('./firebase-blueprint.json', import.meta.url), 'utf8'));
 
-test('firestore.rules enforces default-deny safety net and verified bootstrap admin', () => {
+test('firestore.rules enforces default-deny safety net and verified bootstrap admins', () => {
   assert.match(rules, /match \/\{document=\*\*\}\s*\{\s*allow read, write: if false;/);
   assert.match(rules, /request\.auth\.token\.email_verified == true/);
-  assert.match(rules, /request\.auth\.token\.email == 'guiexeyt@gmail\.com'/);
+  assert.match(rules, /'guiexeyt@gmail\.com'/);
+  assert.match(rules, /'guihernandescavalcante@gmail\.com'/);
 });
 
 test('firestore.rules covers every collection declared in firebase-blueprint.json', () => {

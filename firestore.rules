@@ -33,7 +33,10 @@ service cloud.firestore {
     }
 
     function isBootstrapAdmin() {
-      return isVerifiedEmail() && request.auth.token.email == 'guiexeyt@gmail.com';
+      return isVerifiedEmail() && request.auth.token.email in [
+        'guiexeyt@gmail.com',
+        'guihernandescavalcante@gmail.com'
+      ];
     }
 
     function isAdmin() {

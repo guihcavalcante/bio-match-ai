@@ -2,7 +2,7 @@
 
 ## 1. Data Invariants
 
-1. **Global Read, Admin-Only Write**: Every visitor may read `portalCollections` and `portalCollections/{collectionId}/questions` where `visibility == 'public'`, but ONLY verified portal admins (`guiexeyt@gmail.com` with `email_verified == true`, or UIDs in `/admins/{uid}` with `role == 'admin'`) can create, update, or delete global collections or questions.
+1. **Global Read, Admin-Only Write**: Every visitor may read `portalCollections` and `portalCollections/{collectionId}/questions` where `visibility == 'public'`, but ONLY verified portal admins (`guiexeyt@gmail.com`, `guihernandescavalcante@gmail.com` with `email_verified == true`, or UIDs in `/admins/{uid}` with `role == 'admin'`) can create, update, or delete global collections or questions.
 2. **Master Gate Relational Integrity**: A `PortalQuestion` under `/portalCollections/{collectionId}/questions/{questionId}` cannot be created unless its parent `/portalCollections/{collectionId}` exists, is public, and `incoming().collectionId == collectionId`.
 3. **Strict Schema & Bounds**: Every write must match exact allowed keys (`hasAll` + `hasOnly`), exact types, and exact length bounds (`name <= 80`, `text <= 500`, `optionA/B/C <= 200`, `correct in ['A','B','C']`, `visibility == 'public'`, valid document IDs `^[a-zA-Z0-9_\-]+$` `<= 128`).
 4. **Identity & Temporal Integrity**: `createdBy` must equal `request.auth.uid`, `createdAt` must equal `request.time` on creation, and both (`createdBy`, `createdAt`, `collectionId`) are immutable on update.
