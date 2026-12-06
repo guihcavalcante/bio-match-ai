@@ -110,6 +110,10 @@ const staticFiles = new Map([
     ['/firebase-applet-config.json', 'firebase-applet-config.json'],
     ['/lib/game-logic.js', path.join('lib', 'game-logic.js')],
     ['/lib/firebase-client.js', path.join('lib', 'firebase-client.js')],
+    [
+        '/src/assets/images/biomatch_studio_cover_1796592377226.jpg',
+        path.join('src', 'assets', 'images', 'biomatch_studio_cover_1796592377226.jpg'),
+    ],
 ]);
 
 for (const [route, relativePath] of staticFiles.entries()) {

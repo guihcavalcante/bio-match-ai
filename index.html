@@ -7,196 +7,591 @@
     <meta name="description" content="Aplicação web interativa e gamificada de revisão de Biologia com placar de equipes, temporizador e Oráculo alimentado por IA.">
     <meta property="og:title" content="Bio-Match: IA Edition">
     <meta property="og:description" content="Aplicação web interativa e gamificada de revisão de Biologia com placar de equipes, temporizador e Oráculo alimentado por IA.">
-    <!-- Tailwind CSS (Framework) -->
+
+    <!-- Apply persisted theme & projector scale before first paint -->
+    <script>
+        (function () {
+            try {
+                var raw = localStorage.getItem('biomatch_settings_v1');
+                var parsed = raw ? JSON.parse(raw) : {};
+                var isDark = parsed.theme === 'dark';
+                document.documentElement.classList.toggle('dark', isDark);
+                document.documentElement.classList.toggle('text-scale-large', parsed.textScale === 'large');
+            } catch (e) {
+                document.documentElement.classList.remove('dark');
+            }
+        })();
+    </script>
+
+    <!-- Fonts: Bricolage Grotesque (Signature Display), Plus Jakarta Sans (Clean UI), IBM Plex Mono (Timer/Scores) -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=IBM+Plex+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+    <!-- Tailwind Play CDN configured for class-based Dark Mode -->
     <script src="https://cdn.tailwindcss.com"></script>
-    <!-- Arquivo de Estilos (Seu CSS) -->
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    fontFamily: {
+                        heading: ['Bricolage Grotesque', 'Plus Jakarta Sans', 'sans-serif'],
+                        sans: ['Plus Jakarta Sans', 'system-ui', 'sans-serif'],
+                        mono: ['IBM Plex Mono', 'ui-monospace', 'monospace'],
+                    },
+                },
+            },
+        };
+    </script>
     <link rel="stylesheet" href="style.css">
 </head>
-<body class="text-gray-100 min-h-screen flex flex-col font-sans selection:bg-emerald-500 selection:text-white">
+<body class="min-h-screen flex flex-col selection:bg-emerald-500/20 selection:text-emerald-950 dark:selection:text-emerald-100">
 
-    <!-- HEADER -->
-    <header class="bg-gray-900 border-b border-emerald-900/50 p-4 shadow-xl">
-        <div class="max-w-7xl mx-auto flex flex-col md:flex-row justify-between items-center gap-4">
-            <h1 class="text-2xl font-black tracking-wider text-emerald-400 glow-green">🧪 BIO-MATCH <span class="text-xs text-emerald-200 align-top">A.I. CORE</span></h1>
-            <nav class="flex flex-wrap justify-center gap-2">
-                <button data-tab="tab-jogo" onclick="switchTab('tab-jogo')" class="nav-btn bg-emerald-600 text-white font-semibold px-4 py-2 rounded-lg shadow-md">🎮 Arena</button>
-                <button data-tab="tab-equipes" onclick="switchTab('tab-equipes')" class="nav-btn bg-gray-800 text-gray-300 font-semibold px-4 py-2 rounded-lg">👥 Equipes</button>
-                <button data-tab="tab-questoes" onclick="switchTab('tab-questoes')" class="nav-btn bg-gray-800 text-gray-300 font-semibold px-4 py-2 rounded-lg">📚 Banco de Dados</button>
-                <button data-tab="tab-admin" onclick="switchTab('tab-admin')" class="nav-btn bg-gray-800 text-gray-300 font-semibold px-4 py-2 rounded-lg border border-purple-500/40">🔐 Admin</button>
+    <!-- TOP BAR (Clean 3-Zone Header: Brand Emblem — 4 Single-Line Links — Settings Gear) -->
+    <header class="sticky top-0 z-30 header-bar backdrop-blur-md">
+        <div class="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4 sm:gap-8">
+            <!-- Zone 1: Signature Brand Wordmark -->
+            <button type="button" onclick="switchTab('tab-jogo')" class="inline-flex items-center gap-2.5 font-heading text-xl font-extrabold tracking-tight text-primary whitespace-nowrap shrink-0">
+                <span class="brand-mark h-8 w-8 rounded-lg inline-flex items-center justify-center shrink-0" aria-hidden="true">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z"/>
+                        <path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12"/>
+                    </svg>
+                </span>
+                <span>Bio-Match</span>
+            </button>
+
+            <!-- Zone 2: Clean Single-Line Navigation -->
+            <nav aria-label="Navegação principal" class="hidden md:flex items-center gap-8 text-sm font-medium">
+                <button type="button" data-tab="tab-jogo" aria-current="page" onclick="switchTab('tab-jogo')" class="nav-link py-1 whitespace-nowrap shrink-0">Arena</button>
+                <button type="button" data-tab="tab-equipes" onclick="switchTab('tab-equipes')" class="nav-link py-1 whitespace-nowrap shrink-0">Equipes</button>
+                <button type="button" data-tab="tab-questoes" onclick="switchTab('tab-questoes')" class="nav-link py-1 whitespace-nowrap shrink-0">Banco de questões</button>
+                <button type="button" data-tab="tab-admin" onclick="switchTab('tab-admin')" class="nav-link py-1 whitespace-nowrap shrink-0">Admin</button>
             </nav>
+
+            <!-- Zone 3: Settings Gear Button -->
+            <div class="flex items-center shrink-0">
+                <button
+                    type="button"
+                    id="btn-settings-toggle"
+                    onclick="openSettings()"
+                    aria-label="Abrir configurações"
+                    aria-expanded="false"
+                    aria-controls="settings-modal"
+                    class="h-10 w-10 inline-flex items-center justify-center rounded-xl border border-soft hover:bg-[var(--bg-subtle)] text-secondary hover:text-primary transition-colors"
+                >
+                    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" aria-hidden="true" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                        <circle cx="12" cy="12" r="3"/>
+                        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>
+                    </svg>
+                </button>
+            </div>
         </div>
+
+        <!-- Compact Mobile Navigation -->
+        <nav aria-label="Navegação móvel" class="md:hidden border-t border-soft px-4 py-2 flex items-center justify-between gap-2 overflow-x-auto text-xs font-medium">
+            <button type="button" data-tab="tab-jogo" aria-current="page" onclick="switchTab('tab-jogo')" class="nav-link py-1.5 px-1 whitespace-nowrap shrink-0">Arena</button>
+            <button type="button" data-tab="tab-equipes" onclick="switchTab('tab-equipes')" class="nav-link py-1.5 px-1 whitespace-nowrap shrink-0">Equipes</button>
+            <button type="button" data-tab="tab-questoes" onclick="switchTab('tab-questoes')" class="nav-link py-1.5 px-1 whitespace-nowrap shrink-0">Banco</button>
+            <button type="button" data-tab="tab-admin" onclick="switchTab('tab-admin')" class="nav-link py-1.5 px-1 whitespace-nowrap shrink-0">Admin</button>
+        </nav>
     </header>
 
-    <main class="flex-1 max-w-7xl w-full mx-auto p-4 md:p-6">
-        
-        <!-- ABA: ARENA DO JOGO -->
+    <main class="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-8 sm:py-12">
+
+        <!-- ================================================================
+             ABA 1: ARENA (Signature Studio Identity + Zero Clutter)
+             ================================================================ -->
         <section id="tab-jogo" class="tab-content space-y-6">
-            <div class="grid grid-cols-1 lg:grid-cols-4 gap-6">
-                
-                <!-- Placar -->
-                <div class="lg:col-span-1 bg-gray-900/80 border border-gray-800 rounded-2xl p-4 shadow-lg h-fit">
-                    <h2 class="text-lg font-bold text-emerald-400 mb-4 flex items-center gap-2">🏆 Placar</h2>
-                    <div id="game-scoreboard" class="space-y-3"></div>
+
+            <!-- 1A. PREPARAÇÃO DA RODADA (Palco 2 Colunas Equilibrado) -->
+            <div id="game-setup-screen" class="panel-card rounded-3xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch">
+                <!-- Coluna Visual: Identidade Botânica & Científica do Bio-Match -->
+                <div class="lg:col-span-5 studio-cover-panel min-h-[210px] sm:min-h-[250px] lg:min-h-[520px] flex flex-col justify-end">
+                    <img
+                        src="src/assets/images/biomatch_studio_cover_1796592377226.jpg"
+                        alt="Ilustração científica de folha botânica e dupla hélice de DNA do Bio-Match"
+                        referrerpolicy="no-referrer"
+                        onerror="this.classList.add('hidden')"
+                        class="absolute inset-0 w-full h-full object-cover object-center"
+                    >
+                    <div class="studio-cover-scrim absolute inset-0" aria-hidden="true"></div>
+                    <div class="relative z-10 p-6 sm:p-8 space-y-2 text-white">
+                        <h2 class="font-heading text-2xl sm:text-[28px] font-bold leading-tight tracking-tight [text-wrap:balance]">
+                            Biologia viva em sala de aula
+                        </h2>
+                        <p class="text-sm text-emerald-100/85 leading-relaxed max-w-xs">
+                            Desafios em equipe com cronômetro e explicações inteligentes a cada jogada.
+                        </p>
+                    </div>
                 </div>
 
-                <!-- Arena -->
-                <div class="lg:col-span-3 flex flex-col justify-between bg-gray-900 border border-emerald-900/30 rounded-2xl p-6 shadow-xl min-h-[500px]">
-                    
-                    <!-- Setup -->
-                    <div id="game-setup-screen" class="space-y-6 py-12 text-center max-w-md mx-auto">
-                        <div class="text-5xl animate-bounce">🌿</div>
-                        <h3 class="text-2xl font-bold">Iniciar Duelo</h3>
-                        <select id="game-collection-select" aria-label="Selecionar coleção de questões" class="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-3 text-white focus:outline-none focus:border-emerald-500"></select>
-                        <select id="game-active-team" aria-label="Selecionar equipe inicial" class="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-3 text-white mt-2">
-                            <option value="">Selecione a Equipe da Vez...</option>
-                        </select>
-                        <p id="setup-error" role="alert" class="hidden text-sm text-amber-400 bg-amber-950/60 border border-amber-700/60 rounded-lg px-3 py-2"></p>
-                        <button onclick="startGame()" class="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-3 rounded-lg shadow-lg transition-transform hover:scale-105 mt-4">INICIAR RODADA</button>
+                <!-- Coluna Interativa: Configuração Direta da Rodada -->
+                <div class="lg:col-span-7 p-6 sm:p-10 flex flex-col justify-between gap-7">
+                    <div class="space-y-6">
+                        <div class="space-y-1.5">
+                            <h1 class="font-heading text-3xl sm:text-[36px] font-extrabold tracking-tight text-primary leading-tight [text-wrap:balance]">
+                                Monte a rodada
+                            </h1>
+                            <p class="text-sm sm:text-[15px] text-secondary">
+                                Selecione a coleção de questões e qual equipe começa respondendo.
+                            </p>
+                        </div>
+
+                        <!-- Passo 1: Coleção -->
+                        <div class="space-y-3">
+                            <div class="flex items-center justify-between gap-2">
+                                <h2 class="text-sm font-semibold text-primary">Coleção de questões</h2>
+                                <button type="button" onclick="switchTab('tab-questoes')" class="text-xs font-semibold text-brand hover:underline whitespace-nowrap shrink-0">
+                                    + Gerenciar coleções
+                                </button>
+                            </div>
+                            <select id="game-collection-select" onchange="handleSetupSelectSync()" class="sr-only" aria-label="Coleção de questões"></select>
+                            <div id="setup-collections-grid" class="grid grid-cols-1 sm:grid-cols-2 gap-3" role="group" aria-label="Escolher coleção"></div>
+                        </div>
+
+                        <!-- Passo 2: Equipe inicial -->
+                        <div class="space-y-3">
+                            <div class="flex items-center justify-between gap-2">
+                                <h2 class="text-sm font-semibold text-primary">Equipe que começa</h2>
+                                <button type="button" onclick="switchTab('tab-equipes')" class="text-xs font-semibold text-brand hover:underline whitespace-nowrap shrink-0">
+                                    Editar equipes
+                                </button>
+                            </div>
+                            <select id="game-active-team" onchange="handleSetupSelectSync()" class="sr-only" aria-label="Equipe que começa"></select>
+                            <div id="setup-teams-grid" class="flex flex-wrap gap-2.5" role="group" aria-label="Escolher equipe inicial"></div>
+                        </div>
+
+                        <p id="setup-error" role="alert" class="hidden status-banner status-banner-warning rounded-xl px-4 py-3 text-sm"></p>
                     </div>
 
-                    <!-- Rodando -->
-                    <div id="game-arena-screen" class="hidden h-full flex flex-col">
-                        
-                        <!-- Header da Arena -->
-                        <div class="flex flex-col md:flex-row justify-between items-center border-b border-gray-800 pb-3 mb-4 gap-4">
-                            <span id="game-current-team-display" class="bg-gray-800 text-white px-4 py-1 rounded-lg font-bold">Equipe: ?</span>
-                            
-                            <div class="flex items-center gap-2 bg-gray-950 px-5 py-2 rounded-xl border border-gray-800 shadow-inner">
-                                <span class="text-xs text-gray-500 uppercase font-mono font-bold">Tempo</span>
-                                <span id="game-timer" class="text-3xl font-mono font-black text-emerald-400">30</span>
+                    <!-- Botão Principal Tátil + Info leve -->
+                    <div class="pt-1 space-y-3">
+                        <button
+                            type="button"
+                            id="btn-start-round"
+                            onclick="startGame()"
+                            class="btn-primary w-full h-12 rounded-xl text-base font-bold inline-flex items-center justify-center gap-2"
+                        >
+                            <span>Começar rodada</span>
+                            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M5 12h14"/>
+                                <path d="m12 5 7 7-7 7"/>
+                            </svg>
+                        </button>
+                        <p id="setup-preview-meta" class="text-center text-xs text-muted">
+                            +10 por acerto · -5 por erro · -3 pela dica IA · 30s por questão
+                        </p>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 1B. RODADA AO VIVO (Placar horizontal por cor de equipe + Palco único focado) -->
+            <div id="game-arena-screen" class="hidden max-w-4xl mx-auto space-y-5">
+                <!-- Placar Horizontal Compacto -->
+                <div id="game-scoreboard" class="grid grid-cols-1 sm:grid-cols-2 gap-3" aria-label="Placar ao vivo"></div>
+
+                <!-- Card Principal da Pergunta -->
+                <div class="panel-card rounded-3xl overflow-hidden">
+                    <!-- Barra de Tempo -->
+                    <div class="timer-track w-full h-2 overflow-hidden" aria-hidden="true">
+                        <div id="timer-progress-bar" class="timer-bar-fill h-full w-full" style="transform: scaleX(1);"></div>
+                    </div>
+
+                    <div class="p-6 sm:p-10 space-y-7">
+                        <!-- Cabeçalho leve: Equipe da vez + Cronômetro -->
+                        <div class="flex flex-wrap items-center justify-between gap-4 pb-5 border-b border-soft">
+                            <div class="flex items-center gap-3 min-w-0">
+                                <span id="game-current-team-avatar" class="team-avatar h-10 w-10 rounded-xl font-heading font-extrabold text-xs tracking-wide inline-flex items-center justify-center shrink-0" aria-hidden="true">EA</span>
+                                <div class="min-w-0">
+                                    <p id="game-current-team-display" class="font-heading text-lg font-bold text-primary truncate">Vez de Equipe Alfa</p>
+                                    <p id="game-questions-counter" class="text-xs text-muted mt-0.5">Questão 1 de 3</p>
+                                </div>
                             </div>
-                            
-                            <button onclick="usarOraculo()" id="btn-oraculo" class="bg-purple-900/50 hover:bg-purple-800 text-purple-300 border border-purple-500/50 text-xs px-3 py-1.5 rounded-lg font-bold flex items-center gap-1 transition-all">
-                                🔮 IA Oráculo
+
+                            <div class="flex items-center gap-3">
+                                <div class="text-right">
+                                    <span id="game-timer" class="text-2xl sm:text-3xl font-mono font-semibold text-primary">30</span><span class="text-xs font-mono text-muted ml-0.5">s</span>
+                                    <p id="timer-state-label" class="text-[11px] text-muted leading-none mt-0.5">Pronto</p>
+                                </div>
+                                <button
+                                    type="button"
+                                    onclick="toggleCountdown()"
+                                    id="btn-timer"
+                                    class="btn-secondary h-10 px-4 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                                >
+                                    <svg id="btn-timer-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                        <polygon points="6 4 20 12 6 20 6 4"/>
+                                    </svg>
+                                    <span id="btn-timer-label">Iniciar tempo</span>
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- Enunciado -->
+                        <h2 id="game-question-text" class="font-heading text-2xl sm:text-[30px] font-bold text-primary leading-snug tracking-tight [text-wrap:balance]">
+                            Carregando questão...
+                        </h2>
+
+                        <!-- Dica / Explicação da IA -->
+                        <div id="ai-feedback-box" class="hidden ai-tutor-box rounded-2xl p-4 sm:p-5 space-y-1.5">
+                            <p id="ai-feedback-title" class="ai-tutor-title text-xs font-bold">Dica do Oráculo</p>
+                            <p id="ai-feedback-text" class="text-sm text-primary leading-relaxed">Consultando o Oráculo...</p>
+                        </div>
+
+                        <!-- Alternativas -->
+                        <div id="game-options-container" class="space-y-3"></div>
+
+                        <!-- Ações da Rodada -->
+                        <div class="pt-5 border-t border-soft flex flex-wrap items-center justify-between gap-3">
+                            <button
+                                type="button"
+                                onclick="usarOraculo()"
+                                id="btn-oraculo"
+                                class="btn-hint h-10 px-4 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0"
+                            >
+                                Pedir dica IA (-3 pts)
+                            </button>
+
+                            <div class="flex items-center gap-2.5">
+                                <button
+                                    type="button"
+                                    onclick="encerrarPartida()"
+                                    class="btn-ghost-danger h-10 px-3.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0"
+                                >
+                                    Encerrar
+                                </button>
+                                <button
+                                    type="button"
+                                    onclick="drawQuestion()"
+                                    id="btn-next-question"
+                                    class="btn-primary h-10 px-5 rounded-xl text-sm font-bold whitespace-nowrap shrink-0"
+                                >
+                                    Próxima questão
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 1C. RESULTADO FINAL DA RODADA (Pódio) -->
+            <div id="game-summary-screen" class="hidden max-w-2xl mx-auto panel-card rounded-3xl p-6 sm:p-10 space-y-7">
+                <div class="space-y-3">
+                    <span class="brand-mark h-11 w-11 rounded-2xl inline-flex items-center justify-center" aria-hidden="true">
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/>
+                            <path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/>
+                            <path d="M4 22h16"/>
+                            <path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/>
+                            <path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/>
+                            <path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/>
+                        </svg>
+                    </span>
+                    <div class="space-y-1.5">
+                        <p class="text-xs font-semibold text-brand">Fim da rodada</p>
+                        <h2 id="summary-headline" class="font-heading text-3xl sm:text-4xl font-extrabold text-primary tracking-tight [text-wrap:balance]">
+                            Resultado final
+                        </h2>
+                        <p id="summary-subtitle" class="text-sm text-secondary">
+                            Todas as questões desta coleção foram respondidas.
+                        </p>
+                    </div>
+                </div>
+
+                <div id="summary-standings" class="space-y-2.5"></div>
+
+                <div class="pt-2 flex flex-wrap items-center gap-3">
+                    <button type="button" onclick="replayCurrentCollection()" class="btn-primary h-11 px-6 rounded-xl text-sm font-bold whitespace-nowrap shrink-0">
+                        Jogar novamente
+                    </button>
+                    <button type="button" onclick="encerrarPartida()" class="btn-secondary h-11 px-5 rounded-xl text-sm font-semibold whitespace-nowrap shrink-0">
+                        Escolher outra coleção
+                    </button>
+                </div>
+            </div>
+        </section>
+
+        <!-- ================================================================
+             ABA 2: EQUIPES
+             ================================================================ -->
+        <section id="tab-equipes" class="tab-content hidden max-w-2xl mx-auto">
+            <div class="panel-card rounded-3xl p-6 sm:p-9 space-y-6">
+                <div class="flex items-baseline justify-between gap-3">
+                    <div>
+                        <h1 class="font-heading text-2xl sm:text-3xl font-extrabold text-primary tracking-tight">Equipes</h1>
+                        <p class="text-sm text-secondary mt-1">Cadastre as turmas e ajuste os pontos quando precisar.</p>
+                    </div>
+                    <span id="teams-count-meta" class="text-xs text-muted whitespace-nowrap shrink-0">2 equipes</span>
+                </div>
+
+                <form onsubmit="addTeam(event)" class="flex flex-col sm:flex-row gap-2.5">
+                    <label for="team-name-input" class="sr-only">Nome da equipe</label>
+                    <input type="text" id="team-name-input" maxlength="60" placeholder="Nome da equipe (ex.: Equipe Gama)" required class="field-input flex-1 h-11 rounded-xl px-4 text-sm">
+                    <button type="submit" class="btn-primary h-11 px-5 rounded-xl text-sm font-semibold whitespace-nowrap shrink-0">
+                        Adicionar
+                    </button>
+                </form>
+
+                <ul id="teams-list" class="divide-y divide-[var(--border-soft)]"></ul>
+            </div>
+        </section>
+
+        <!-- ================================================================
+             ABA 3: BANCO DE QUESTÕES
+             ================================================================ -->
+        <section id="tab-questoes" class="tab-content hidden space-y-5">
+            <div id="storage-mode-banner" class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-sm">
+                <p id="storage-mode-text" class="text-secondary">
+                    Modo local · suas coleções e perguntas ficam salvas neste navegador.
+                </p>
+                <button type="button" onclick="switchTab('tab-admin')" class="text-xs font-semibold text-brand hover:underline self-start sm:self-auto whitespace-nowrap shrink-0">
+                    Entrar como Admin
+                </button>
+            </div>
+
+            <p id="question-bank-feedback" role="status" class="hidden status-banner rounded-xl px-4 py-3 text-sm"></p>
+
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                <!-- Coleções -->
+                <div class="lg:col-span-4 panel-card rounded-3xl p-5 sm:p-6 space-y-4">
+                    <div class="flex items-baseline justify-between gap-2">
+                        <h2 class="font-heading text-lg font-extrabold text-primary">Coleções</h2>
+                        <span id="collections-count-meta" class="text-xs text-muted">0</span>
+                    </div>
+
+                    <form onsubmit="addCollection(event)" class="flex gap-2">
+                        <label for="collection-name-input" class="sr-only">Nome da nova coleção</label>
+                        <input type="text" id="collection-name-input" maxlength="80" placeholder="Nova coleção..." required class="field-input flex-1 min-w-0 w-full h-10 rounded-xl px-3.5 text-sm">
+                        <button type="submit" aria-label="Criar nova coleção" class="btn-primary h-10 px-4 rounded-xl text-sm font-bold shrink-0">
+                            Criar
+                        </button>
+                    </form>
+
+                    <div id="collections-list" class="space-y-2"></div>
+                </div>
+
+                <!-- Questões da coleção selecionada -->
+                <div class="lg:col-span-8 panel-card rounded-3xl p-5 sm:p-7 space-y-5">
+                    <div class="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-soft">
+                        <div class="min-w-0">
+                            <h2 id="selected-collection-title" class="font-heading text-xl font-extrabold text-primary truncate">
+                                Selecione uma coleção
+                            </h2>
+                            <p id="selected-collection-scope" class="text-xs text-muted mt-0.5"></p>
+                        </div>
+
+                        <button
+                            type="button"
+                            id="btn-toggle-composer"
+                            onclick="toggleQuestionComposer()"
+                            class="hidden btn-primary h-10 px-4 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0"
+                        >
+                            + Nova questão
+                        </button>
+                    </div>
+
+                    <!-- Formulário expansível -->
+                    <form id="form-add-question" onsubmit="addQuestion(event)" class="hidden panel-subtle rounded-xl p-5 space-y-4">
+                        <div class="flex items-center justify-between gap-2">
+                            <h3 class="text-sm font-semibold text-primary">Adicionar questão</h3>
+                            <button type="button" onclick="toggleQuestionComposer(false)" class="text-xs text-muted hover:text-primary">
+                                Fechar
                             </button>
                         </div>
 
-                        <!-- Pergunta e Opções -->
-                        <div class="flex-1 flex flex-col justify-center">
-                            <h3 id="game-question-text" class="text-xl md:text-2xl font-semibold text-white leading-relaxed mb-6">Carregando...</h3>
-                            
-                            <!-- Caixa da IA -->
-                            <div id="ai-feedback-box" class="hidden bg-gray-950 border border-purple-500/30 p-4 rounded-xl mb-6 shadow-lg">
-                                <p class="text-purple-400 text-sm font-mono font-bold mb-1">🤖 Gemini Core:</p>
-                                <p id="ai-feedback-text" class="text-gray-300 text-sm md:text-base typing-effect">Processando...</p>
-                            </div>
-
-                            <div class="grid grid-cols-1 gap-3" id="game-options-container"></div>
+                        <div>
+                            <label for="q-text" class="block text-xs font-medium text-secondary mb-1.5">Pergunta</label>
+                            <textarea id="q-text" rows="2" maxlength="500" required placeholder="Digite a pergunta..." class="field-input w-full rounded-xl px-3.5 py-2.5 text-sm"></textarea>
                         </div>
 
-                        <!-- Controles de Rodada (Footer) -->
-                        <div class="border-t border-gray-800 pt-4 mt-6 flex flex-wrap justify-between items-center gap-4">
-                            <div class="flex gap-2 w-full sm:w-auto">
-                                <button onclick="startCountdown()" id="btn-timer" class="bg-amber-600 hover:bg-amber-500 text-white text-sm font-bold px-5 py-2.5 rounded-lg">⏱️ Iniciar Tempo</button>
+                        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+                            <div>
+                                <label for="q-optA" class="block text-xs font-medium text-secondary mb-1">Alternativa A</label>
+                                <input type="text" id="q-optA" maxlength="200" placeholder="Opção A" required class="field-input w-full h-10 rounded-xl px-3 text-sm">
                             </div>
-                            <div class="flex items-center gap-4">
-                                <span id="game-questions-counter" class="text-xs font-mono text-gray-500">Restam: 0</span>
-                                <button onclick="drawQuestion()" id="btn-next-question" class="bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-bold px-5 py-2.5 rounded-lg">🎲 Próxima</button>
-                                <button onclick="encerrarPartida()" class="text-red-400 text-xs hover:text-red-300 underline font-bold">Encerrar Partida</button>
+                            <div>
+                                <label for="q-optB" class="block text-xs font-medium text-secondary mb-1">Alternativa B</label>
+                                <input type="text" id="q-optB" maxlength="200" placeholder="Opção B" required class="field-input w-full h-10 rounded-xl px-3 text-sm">
+                            </div>
+                            <div>
+                                <label for="q-optC" class="block text-xs font-medium text-secondary mb-1">Alternativa C</label>
+                                <input type="text" id="q-optC" maxlength="200" placeholder="Opção C" required class="field-input w-full h-10 rounded-xl px-3 text-sm">
                             </div>
                         </div>
+
+                        <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
+                            <div class="flex items-center gap-2">
+                                <label for="q-correct" class="text-xs font-medium text-secondary">Resposta certa</label>
+                                <select id="q-correct" class="field-input h-10 rounded-xl px-3 text-sm font-semibold">
+                                    <option value="A">A</option>
+                                    <option value="B">B</option>
+                                    <option value="C">C</option>
+                                </select>
+                            </div>
+                            <button type="submit" id="btn-save-question" class="btn-primary h-10 px-5 rounded-xl text-sm font-semibold whitespace-nowrap shrink-0">
+                                Salvar questão
+                            </button>
+                        </div>
+                    </form>
+
+                    <div id="questions-pool-list" class="divide-y divide-[var(--border-soft)]">
+                        <p class="text-sm text-muted py-6">Escolha uma coleção ao lado para ver ou adicionar questões.</p>
                     </div>
                 </div>
             </div>
         </section>
 
-        <!-- ABA EQUIPES -->
-        <section id="tab-equipes" class="tab-content hidden max-w-2xl mx-auto bg-gray-900 border border-gray-800 rounded-2xl p-6 shadow-xl">
-            <h2 class="text-xl font-bold text-emerald-400 mb-2">👥 Gerenciador de Equipes</h2>
-            <form onsubmit="addTeam(event)" class="flex gap-2 mb-6">
-                <input type="text" id="team-name-input" placeholder="Nome da Equipe (Ex: Alfa)..." required class="flex-1 bg-gray-800 border border-gray-700 rounded-lg px-4 py-2 text-white">
-                <button type="submit" class="bg-emerald-600 px-6 py-2 rounded-lg text-white font-bold">Adicionar</button>
-            </form>
-            <ul id="teams-list" class="divide-y divide-gray-800"></ul>
-        </section>
-
-        <!-- ABA QUESTÕES -->
-        <section id="tab-questoes" class="tab-content hidden space-y-6">
-            <div id="storage-mode-banner" class="bg-gray-900 border border-gray-700 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-sm">
-                <span id="storage-mode-text" class="text-gray-300">💻 Modo Local: novas coleções e perguntas ficam salvas apenas neste computador.</span>
-                <button type="button" onclick="switchTab('tab-admin')" class="text-xs font-bold text-purple-300 hover:text-purple-200 underline self-start sm:self-auto">Área do Administrador</button>
-            </div>
-            <p id="question-bank-feedback" role="status" class="hidden text-sm rounded-xl px-4 py-2.5 border"></p>
-            <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                <div class="bg-gray-900 border border-gray-800 rounded-2xl p-5 shadow-xl">
-                    <h2 class="text-lg font-bold text-emerald-400 mb-4">📁 Coleções</h2>
-                    <form onsubmit="addCollection(event)" class="flex gap-2 mb-4">
-                        <input type="text" id="collection-name-input" maxlength="80" placeholder="Nova Coleção..." required class="flex-1 bg-gray-800 border border-gray-700 rounded-lg px-3 py-1.5 text-white">
-                        <button type="submit" aria-label="Criar nova coleção" class="bg-emerald-600 px-3 py-1.5 rounded-lg text-white text-sm font-bold">+</button>
-                    </form>
-                    <div id="collections-list" class="space-y-2"></div>
+        <!-- ================================================================
+             ABA 4: ADMIN DO PORTAL (Limpa e centrada)
+             ================================================================ -->
+        <section id="tab-admin" class="tab-content hidden max-w-2xl mx-auto">
+            <div class="panel-card rounded-3xl p-6 sm:p-9 space-y-6">
+                <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-2 pb-5 border-b border-soft">
+                    <div>
+                        <h1 class="font-heading text-2xl sm:text-3xl font-extrabold text-primary tracking-tight">Área do Administrador</h1>
+                        <p class="text-sm text-secondary mt-1">Publique questões globais visíveis para todos os alunos e professores.</p>
+                    </div>
+                    <span id="admin-role-badge" class="text-xs font-medium text-muted whitespace-nowrap shrink-0 sm:pt-1.5">Modo local</span>
                 </div>
-                <div class="lg:col-span-2 bg-gray-900 border border-gray-800 rounded-2xl p-5 shadow-xl">
-                    <h2 class="text-lg font-bold text-emerald-400 mb-4 border-b border-gray-800 pb-2">Questões em: <span id="selected-collection-title" class="text-white">Nenhuma</span></h2>
-                    <form id="form-add-question" onsubmit="addQuestion(event)" class="space-y-3 hidden">
-                        <textarea id="q-text" rows="2" maxlength="500" required placeholder="Digite a Pergunta..." class="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-1.5 text-sm text-white focus:border-emerald-500"></textarea>
-                        <div class="grid grid-cols-1 md:grid-cols-3 gap-2">
-                            <input type="text" id="q-optA" maxlength="200" placeholder="Opção A" required class="bg-gray-800 border border-gray-700 rounded-lg px-3 py-1.5 text-sm text-white">
-                            <input type="text" id="q-optB" maxlength="200" placeholder="Opção B" required class="bg-gray-800 border border-gray-700 rounded-lg px-3 py-1.5 text-sm text-white">
-                            <input type="text" id="q-optC" maxlength="200" placeholder="Opção C" required class="bg-gray-800 border border-gray-700 rounded-lg px-3 py-1.5 text-sm text-white">
-                        </div>
-                        <div class="flex justify-between items-center mt-2">
-                            <div class="flex items-center gap-2">
-                                <span class="text-sm text-gray-400">Gabarito:</span>
-                                <select id="q-correct" aria-label="Gabarito da pergunta" class="bg-emerald-900 border border-emerald-700 font-bold rounded-lg px-3 py-1.5 text-white"><option value="A">A</option><option value="B">B</option><option value="C">C</option></select>
-                            </div>
-                            <button type="submit" id="btn-save-question" class="bg-emerald-600 hover:bg-emerald-500 px-6 py-2 rounded-lg text-white text-sm font-bold shadow-lg">Salvar Pergunta</button>
-                        </div>
-                    </form>
-                    <div id="questions-pool-list" class="space-y-2 mt-4 max-h-64 overflow-y-auto"></div>
+
+                <div id="admin-user-info" class="hidden panel-subtle rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div class="min-w-0">
+                        <p class="text-xs text-muted">Conta conectada</p>
+                        <p id="admin-user-email" class="font-semibold text-primary text-sm truncate mt-0.5"></p>
+                    </div>
+                    <button type="button" id="btn-admin-logout" onclick="handleAdminLogout()" class="btn-secondary h-9 px-4 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0">
+                        Sair
+                    </button>
                 </div>
-            </div>
-        </section>
 
-        <!-- ABA ADMIN DO PORTAL -->
-        <section id="tab-admin" class="tab-content hidden max-w-2xl mx-auto bg-gray-900 border border-purple-900/50 rounded-2xl p-6 shadow-xl space-y-5">
-            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-gray-800 pb-4">
-                <div>
-                    <h2 class="text-xl font-bold text-purple-300">🔐 Área do Administrador do Portal</h2>
-                    <p class="text-xs text-gray-400 mt-1">Publique coleções e perguntas globais visíveis para todos os visitantes do site.</p>
+                <div class="flex flex-wrap items-center gap-3">
+                    <button type="button" id="btn-admin-login" onclick="handleAdminLogin()" class="btn-primary h-11 px-5 rounded-xl text-sm font-semibold whitespace-nowrap shrink-0">
+                        Entrar com Google
+                    </button>
+                    <button type="button" id="btn-refresh-global" onclick="refreshGlobalBank()" class="btn-secondary h-11 px-4 rounded-xl text-sm font-semibold whitespace-nowrap shrink-0">
+                        Atualizar banco global
+                    </button>
                 </div>
-                <span id="admin-role-badge" class="text-xs font-bold px-3 py-1 rounded-lg bg-gray-800 text-gray-300 border border-gray-700 w-fit">💻 Modo Local</span>
-            </div>
 
-            <div class="bg-gray-950/70 border border-gray-800 rounded-xl p-4 space-y-2 text-sm text-gray-300">
-                <p><strong class="text-emerald-400">Como Administrador:</strong> toda coleção ou pergunta que você criar na aba <em>Banco de Dados</em> é salva no portal global e aparece automaticamente para qualquer pessoa que abrir o site.</p>
-                <p><strong class="text-gray-200">Sem acesso de Administrador:</strong> qualquer visitante ainda pode criar e editar suas próprias coleções e perguntas, mas elas ficam salvas apenas localmente no navegador deste computador.</p>
-            </div>
+                <p id="admin-feedback" role="status" class="hidden status-banner rounded-xl px-4 py-3 text-sm"></p>
 
-            <div id="admin-user-info" class="hidden bg-gray-800/70 border border-gray-700 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                    <p class="text-xs text-gray-400">Conta conectada</p>
-                    <p id="admin-user-email" class="font-semibold text-white text-sm"></p>
+                <div class="grid grid-cols-2 gap-4 pt-5 border-t border-soft">
+                    <div>
+                        <p class="text-xs text-muted">Coleções no portal</p>
+                        <p id="admin-global-collections-count" class="font-heading text-3xl font-bold text-primary mt-1">0</p>
+                    </div>
+                    <div>
+                        <p class="text-xs text-muted">Questões no portal</p>
+                        <p id="admin-global-questions-count" class="font-heading text-3xl font-bold text-brand mt-1">0</p>
+                    </div>
                 </div>
-                <button type="button" id="btn-admin-logout" onclick="handleAdminLogout()" class="bg-gray-700 hover:bg-gray-600 text-white text-xs font-bold px-4 py-2 rounded-lg">Sair</button>
-            </div>
 
-            <div class="flex flex-wrap items-center gap-3">
-                <button type="button" id="btn-admin-login" onclick="handleAdminLogin()" class="bg-purple-600 hover:bg-purple-500 text-white font-bold px-5 py-2.5 rounded-lg shadow-lg transition-colors">
-                    Entrar com Google (Admin)
-                </button>
-                <button type="button" id="btn-refresh-global" onclick="refreshGlobalBank()" class="bg-gray-800 hover:bg-gray-700 text-gray-200 border border-gray-700 text-sm font-semibold px-4 py-2.5 rounded-lg transition-colors">
-                    🔄 Atualizar Banco Global
-                </button>
-            </div>
-
-            <p id="admin-feedback" role="status" class="hidden text-sm rounded-xl px-4 py-2.5 border"></p>
-
-            <div class="grid grid-cols-2 gap-4 pt-2">
-                <div class="bg-gray-950 border border-gray-800 rounded-xl p-4">
-                    <p class="text-xs text-gray-400">Coleções Globais no Portal</p>
-                    <p id="admin-global-collections-count" class="text-2xl font-mono font-bold text-emerald-400 mt-1">0</p>
-                </div>
-                <div class="bg-gray-950 border border-gray-800 rounded-xl p-4">
-                    <p class="text-xs text-gray-400">Perguntas Globais no Portal</p>
-                    <p id="admin-global-questions-count" class="text-2xl font-mono font-bold text-purple-300 mt-1">0</p>
-                </div>
+                <p class="text-xs text-muted leading-relaxed pt-4 border-t border-soft">
+                    Administradores publicam conteúdo para todos os visitantes. Quem não fizer login como administrador pode criar coleções e questões normalmente, salvas apenas no próprio computador.
+                </p>
             </div>
         </section>
 
     </main>
 
-    <!-- Arquivo Lógico (Seu JS) -->
+    <!-- ================================================================
+         PAINEL DE CONFIGURAÇÕES (Engrenagem)
+         ================================================================ -->
+    <div id="settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title" class="hidden fixed inset-0 z-50">
+        <div onclick="closeSettings()" class="absolute inset-0 bg-slate-950/35 backdrop-blur-[2px]"></div>
+
+        <div class="absolute right-0 top-0 bottom-0 w-full max-w-sm settings-panel p-6 flex flex-col justify-between overflow-y-auto">
+            <div class="space-y-6">
+                <div class="flex items-center justify-between pb-4 border-b border-soft">
+                    <h2 id="settings-title" class="font-heading text-xl font-bold text-primary">Configurações</h2>
+                    <button
+                        type="button"
+                        onclick="closeSettings()"
+                        aria-label="Fechar configurações"
+                        class="h-10 w-10 inline-flex items-center justify-center rounded-xl text-secondary hover:text-primary hover:bg-[var(--bg-subtle)] transition-colors"
+                    >
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                            <path d="M18 6L6 18M6 6l12 12"/>
+                        </svg>
+                    </button>
+                </div>
+
+                <!-- 1. Tema -->
+                <div class="space-y-2">
+                    <p class="text-sm font-semibold text-primary">Tema</p>
+                    <div class="seg-group grid grid-cols-2 gap-1 p-1 rounded-xl">
+                        <button type="button" data-setting-theme="light" onclick="setTheme('light')" class="seg-btn h-10 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <circle cx="12" cy="12" r="4"/>
+                                <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+                            </svg>
+                            Claro
+                        </button>
+                        <button type="button" data-setting-theme="dark" onclick="setTheme('dark')" class="seg-btn h-10 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z"/>
+                            </svg>
+                            Escuro
+                        </button>
+                    </div>
+                </div>
+
+                <!-- 2. Tempo por questão -->
+                <div class="space-y-2">
+                    <p class="text-sm font-semibold text-primary">Tempo por questão</p>
+                    <div class="seg-group grid grid-cols-4 gap-1 p-1 rounded-xl">
+                        <button type="button" data-setting-duration="15" onclick="setRoundDuration(15)" class="seg-btn h-10 rounded-lg text-xs font-mono font-semibold">15s</button>
+                        <button type="button" data-setting-duration="30" onclick="setRoundDuration(30)" class="seg-btn h-10 rounded-lg text-xs font-mono font-semibold">30s</button>
+                        <button type="button" data-setting-duration="45" onclick="setRoundDuration(45)" class="seg-btn h-10 rounded-lg text-xs font-mono font-semibold">45s</button>
+                        <button type="button" data-setting-duration="60" onclick="setRoundDuration(60)" class="seg-btn h-10 rounded-lg text-xs font-mono font-semibold">60s</button>
+                    </div>
+                </div>
+
+                <!-- 3. Modo Projetor -->
+                <div class="space-y-2">
+                    <p class="text-sm font-semibold text-primary">Tamanho do texto</p>
+                    <div class="seg-group grid grid-cols-2 gap-1 p-1 rounded-xl">
+                        <button type="button" data-setting-scale="normal" onclick="setTextScale('normal')" class="seg-btn h-10 rounded-lg text-xs font-semibold">Normal</button>
+                        <button type="button" data-setting-scale="large" onclick="setTextScale('large')" class="seg-btn h-10 rounded-lg text-xs font-semibold">Projetor (Grande)</button>
+                    </div>
+                </div>
+
+                <!-- 4. Efeitos Sonoros -->
+                <div class="space-y-2">
+                    <p class="text-sm font-semibold text-primary">Efeitos sonoros</p>
+                    <div class="seg-group grid grid-cols-2 gap-1 p-1 rounded-xl">
+                        <button type="button" data-setting-sound="true" onclick="setSoundEnabled(true)" class="seg-btn h-10 rounded-lg text-xs font-semibold">Ligados</button>
+                        <button type="button" data-setting-sound="false" onclick="setSoundEnabled(false)" class="seg-btn h-10 rounded-lg text-xs font-semibold">Silenciados</button>
+                    </div>
+                </div>
+
+                <!-- 5. Zerar Placar -->
+                <div class="pt-4 border-t border-soft space-y-2.5">
+                    <p class="text-sm font-semibold text-primary">Placar das equipes</p>
+                    <div id="reset-score-default">
+                        <button type="button" onclick="promptResetScores()" class="btn-secondary w-full h-10 rounded-xl text-xs font-semibold text-[var(--danger-text)]">
+                            Zerar pontuações
+                        </button>
+                    </div>
+                    <div id="reset-score-confirm" class="hidden space-y-2">
+                        <p class="text-xs text-secondary">Zerar os pontos de todas as equipes?</p>
+                        <div class="grid grid-cols-2 gap-2">
+                            <button type="button" onclick="confirmResetScores()" class="h-9 rounded-lg bg-[var(--danger)] text-white text-xs font-semibold">Confirmar</button>
+                            <button type="button" onclick="cancelResetScores()" class="btn-secondary h-9 rounded-lg text-xs font-semibold">Cancelar</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="pt-5 border-t border-soft mt-6 space-y-1.5 text-xs text-muted">
+                <p>Atalhos na Arena: <span class="font-mono">A B C</span> responder · <span class="font-mono">Espaço</span> tempo · <span class="font-mono">N</span> próxima</p>
+                <p>Preferências salvas neste navegador.</p>
+            </div>
+        </div>
+    </div>
+
     <script type="module" src="script.js"></script>
 </body>
 </html>

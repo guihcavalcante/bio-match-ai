@@ -11,6 +11,9 @@ import {
     validateCollectionName,
     validateQuestionInput,
     mergePortalAndLocalCollections,
+    DEFAULT_SETTINGS,
+    normalizeSettings,
+    computeMatchSummary,
 } from './lib/game-logic.js';
 import {
     initFirebase,
@@ -29,15 +32,16 @@ import {
 // ==========================================
 const AudioContextClass = window.AudioContext || window.webkitAudioContext;
 let audioCtx;
+let appSettings = { ...DEFAULT_SETTINGS };
 
 function initAudio() {
-    if (!AudioContextClass) return;
+    if (!appSettings.soundEnabled || !AudioContextClass) return;
     if (!audioCtx) audioCtx = new AudioContextClass();
     if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
 }
 
 function playTone(freq, type, duration, vol = 0.1) {
-    if (!audioCtx) return;
+    if (!appSettings.soundEnabled || !audioCtx) return;
     const osc = audioCtx.createOscillator();
     const gain = audioCtx.createGain();
     osc.type = type;
@@ -50,13 +54,121 @@ function playTone(freq, type, duration, vol = 0.1) {
     osc.stop(audioCtx.currentTime + duration);
 }
 
-function soundTick() { initAudio(); playTone(800, 'square', 0.05, 0.05); }
-function soundSuccess() { initAudio(); playTone(523.25, 'sine', 0.1, 0.2); setTimeout(() => playTone(659.25, 'sine', 0.3, 0.2), 100); }
-function soundError() { initAudio(); playTone(150, 'sawtooth', 0.4, 0.2); }
-function soundMagic() { initAudio(); playTone(880, 'sine', 0.5, 0.1); setTimeout(() => playTone(1760, 'sine', 0.5, 0.1), 150); }
+function soundTick() { initAudio(); playTone(760, 'sine', 0.05, 0.05); }
+function soundSuccess() { initAudio(); playTone(523.25, 'sine', 0.1, 0.16); setTimeout(() => playTone(659.25, 'sine', 0.24, 0.16), 90); }
+function soundError() { initAudio(); playTone(175, 'triangle', 0.32, 0.15); }
+function soundMagic() { initAudio(); playTone(784, 'sine', 0.28, 0.07); setTimeout(() => playTone(1046.5, 'sine', 0.32, 0.07), 110); }
 
 // ==========================================
-// 2. SISTEMA CENTRAL, BANCO LOCAL E PORTAL GLOBAL
+// 2. CONFIGURAÇÕES (TEMA, SOM, TEMPO, ESCALA)
+// ==========================================
+const SETTINGS_STORAGE_KEY = 'biomatch_settings_v1';
+
+function loadSettings() {
+    try {
+        const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+        appSettings = normalizeSettings(raw ? JSON.parse(raw) : DEFAULT_SETTINGS);
+    } catch {
+        appSettings = { ...DEFAULT_SETTINGS };
+    }
+    applySettingsToDOM();
+}
+
+function saveSettings() {
+    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(appSettings));
+    applySettingsToDOM();
+}
+
+function applySettingsToDOM() {
+    const isDark = appSettings.theme === 'dark';
+    document.documentElement.classList.toggle('dark', isDark);
+    document.documentElement.classList.toggle('text-scale-large', appSettings.textScale === 'large');
+    renderSettingsControls();
+    updateSetupPreview();
+}
+
+function renderSettingsControls() {
+    const syncSegment = (selector, matchValue) => {
+        document.querySelectorAll(selector).forEach((btn) => {
+            const attrName = selector.slice(1, -1);
+            const isSelected = btn.getAttribute(attrName) === String(matchValue);
+            btn.setAttribute('aria-pressed', String(isSelected));
+        });
+    };
+
+    syncSegment('[data-setting-theme]', appSettings.theme);
+    syncSegment('[data-setting-sound]', appSettings.soundEnabled);
+    syncSegment('[data-setting-duration]', appSettings.roundDuration);
+    syncSegment('[data-setting-scale]', appSettings.textScale);
+}
+
+function openSettings() {
+    const modal = document.getElementById('settings-modal');
+    const toggle = document.getElementById('btn-settings-toggle');
+    if (!modal) return;
+    modal.classList.remove('hidden');
+    if (toggle) toggle.setAttribute('aria-expanded', 'true');
+    cancelResetScores();
+    renderSettingsControls();
+}
+
+function closeSettings() {
+    const modal = document.getElementById('settings-modal');
+    const toggle = document.getElementById('btn-settings-toggle');
+    if (!modal) return;
+    modal.classList.add('hidden');
+    if (toggle) toggle.setAttribute('aria-expanded', 'false');
+    cancelResetScores();
+}
+
+function setTheme(theme) {
+    appSettings = normalizeSettings({ ...appSettings, theme });
+    saveSettings();
+}
+
+function setSoundEnabled(enabled) {
+    appSettings = normalizeSettings({ ...appSettings, soundEnabled: Boolean(enabled) });
+    saveSettings();
+    if (appSettings.soundEnabled) soundTick();
+}
+
+function setRoundDuration(seconds) {
+    appSettings = normalizeSettings({ ...appSettings, roundDuration: Number(seconds) });
+    saveSettings();
+    if (!activeGame.isRunning || (!timerRunning && !activeGame.revealed)) {
+        timeLeft = appSettings.roundDuration;
+        updateTimerVisual();
+    }
+}
+
+function setTextScale(scale) {
+    appSettings = normalizeSettings({ ...appSettings, textScale: scale });
+    saveSettings();
+}
+
+function promptResetScores() {
+    document.getElementById('reset-score-default')?.classList.add('hidden');
+    document.getElementById('reset-score-confirm')?.classList.remove('hidden');
+}
+
+function cancelResetScores() {
+    document.getElementById('reset-score-confirm')?.classList.add('hidden');
+    document.getElementById('reset-score-default')?.classList.remove('hidden');
+}
+
+function confirmResetScores() {
+    gameData.teams.forEach((team) => {
+        team.score = 0;
+    });
+    saveToStorage();
+    renderScoreboard();
+    renderTeamsList();
+    renderSetupPickers();
+    cancelResetScores();
+}
+
+// ==========================================
+// 3. SISTEMA CENTRAL, BANCO LOCAL E PORTAL GLOBAL
 // ==========================================
 let gameData = { teams: [], collections: {}, selectedCollectionKey: null };
 let portalState = {
@@ -66,12 +178,27 @@ let portalState = {
     globalCollections: [],
     loadingGlobal: false,
 };
-let activeGame = { isRunning: false, remainingQuestions: [], currentQuestion: null, revealed: false, currentTeamIdx: -1 };
+let setupSelection = {
+    collectionKey: '',
+    teamIdx: '',
+};
+let activeGame = {
+    isRunning: false,
+    collectionKey: '',
+    totalQuestions: 0,
+    questionNumber: 0,
+    remainingQuestions: [],
+    currentQuestion: null,
+    revealed: false,
+    currentTeamIdx: -1,
+};
+let activeTabId = 'tab-jogo';
+let composerOpen = false;
 let timerInterval = null;
+let timerRunning = false;
 let typingInterval = null;
-let timeLeft = 30;
+let timeLeft = DEFAULT_SETTINGS.roundDuration;
 
-// Dados de Exemplo Base (Locais)
 const defaultCollections = {
     'Pteridófitas (Nova Unidade)': [
         { text: 'Qual é a fase dominante no ciclo de vida das Pteridófitas?', options: { A: 'Gametófito (haploide)', B: 'Esporófito (diploide)', C: 'Prótalo' }, correct: 'B' },
@@ -100,6 +227,9 @@ function findMergedCollection(key) {
 }
 
 async function initApp() {
+    loadSettings();
+    timeLeft = appSettings.roundDuration;
+
     try {
         const stored = localStorage.getItem('biomatch_v4');
         if (stored) {
@@ -116,26 +246,76 @@ async function initApp() {
         gameData = createDefaultData();
     }
 
+    const merged = getMergedCollections();
+    if (!gameData.selectedCollectionKey && merged.length > 0) {
+        gameData.selectedCollectionKey = merged[0].key;
+    }
+
     saveToStorage();
     updateUI();
 
+    document.addEventListener('keydown', handleGlobalKeydown);
+
     const params = new URLSearchParams(window.location.search);
     if (params.get('autostart') === '1') {
-        const merged = getMergedCollections();
-        if (merged.length > 0 && gameData.teams.length > 0) {
-            document.getElementById('game-collection-select').value = merged[0].key;
-            document.getElementById('game-active-team').value = '0';
+        const currentMerged = getMergedCollections();
+        if (currentMerged.length > 0 && gameData.teams.length > 0) {
+            setupSelection.collectionKey = currentMerged[0].key;
+            setupSelection.teamIdx = '0';
+            syncHiddenSelects();
             startGame();
         }
     }
 
-    // Inicializa Firebase (Auth + Firestore) em segundo plano para carregar banco global
     const fb = await initFirebase(handleAuthStateChanged);
     portalState.firebaseReady = fb.ready;
     if (fb.ready) {
         await refreshGlobalBank(true);
     }
     renderAdminUI();
+}
+
+function handleGlobalKeydown(e) {
+    if (e.key === 'Escape') {
+        closeSettings();
+        return;
+    }
+
+    const tag = e.target?.tagName?.toLowerCase();
+    const isTyping = tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable;
+    const settingsOpen = !document.getElementById('settings-modal')?.classList.contains('hidden');
+    if (isTyping || settingsOpen || activeTabId !== 'tab-jogo' || !activeGame.isRunning) {
+        return;
+    }
+
+    const key = e.key.toLowerCase();
+    if (!activeGame.revealed && activeGame.currentQuestion) {
+        if (key === 'a' || key === '1') {
+            e.preventDefault();
+            verificarResposta('A');
+            return;
+        }
+        if (key === 'b' || key === '2') {
+            e.preventDefault();
+            verificarResposta('B');
+            return;
+        }
+        if (key === 'c' || key === '3') {
+            e.preventDefault();
+            verificarResposta('C');
+            return;
+        }
+        if (e.code === 'Space') {
+            e.preventDefault();
+            toggleCountdown();
+            return;
+        }
+    }
+
+    if (key === 'n') {
+        e.preventDefault();
+        drawQuestion();
+    }
 }
 
 async function handleAuthStateChanged(user) {
@@ -157,13 +337,13 @@ async function handleAuthStateChanged(user) {
     if (!portalState.isAdmin) {
         showBanner(
             'admin-feedback',
-            '⚠️ Esta conta não tem permissão de Administrador do Portal. Você continua podendo adicionar coleções e perguntas normalmente, salvas apenas no seu computador.',
+            'Esta conta não tem permissão de Administrador do Portal. Você continua podendo adicionar coleções e perguntas normalmente, salvas apenas no seu computador.',
             'warning',
         );
     } else {
         showBanner(
             'admin-feedback',
-            '✅ Acesso de Administrador confirmado! As coleções e perguntas que você adicionar serão publicadas para todos os visitantes.',
+            'Acesso de Administrador confirmado. As coleções e perguntas que você adicionar serão publicadas para todos os visitantes.',
             'success',
         );
     }
@@ -174,7 +354,7 @@ async function handleAuthStateChanged(user) {
 
 async function handleAdminLogin() {
     if (!portalState.firebaseReady) {
-        showBanner('admin-feedback', '⚠️ Serviço de autenticação indisponível no momento.', 'error');
+        showBanner('admin-feedback', 'Serviço de autenticação indisponível no momento.', 'error');
         return;
     }
     const btn = document.getElementById('btn-admin-login');
@@ -190,11 +370,11 @@ async function handleAdminLogin() {
         } else if (code === 'auth/unauthorized-domain') {
             showBanner(
                 'admin-feedback',
-                '⚠️ Este domínio ainda não está autorizado no Firebase Auth. Adicione-o em Firebase Console > Authentication > Authorized domains.',
+                'Este domínio ainda não está autorizado no Firebase Auth. Adicione-o em Firebase Console > Authentication > Authorized domains.',
                 'error',
             );
         } else {
-            showBanner('admin-feedback', `⚠️ Não foi possível entrar: ${error?.message || 'erro desconhecido'}`, 'error');
+            showBanner('admin-feedback', `Não foi possível entrar: ${error?.message || 'erro desconhecido'}`, 'error');
         }
     } finally {
         if (btn) btn.disabled = false;
@@ -206,7 +386,7 @@ async function handleAdminLogout() {
         await signOutAdmin();
         showBanner('admin-feedback', 'Você saiu do Modo Administrador. Novas alterações serão salvas localmente neste computador.', 'info');
     } catch (error) {
-        showBanner('admin-feedback', `⚠️ Erro ao sair: ${error?.message || 'tente novamente'}`, 'error');
+        showBanner('admin-feedback', `Erro ao sair: ${error?.message || 'tente novamente'}`, 'error');
     }
 }
 
@@ -220,12 +400,12 @@ async function refreshGlobalBank(silent = false) {
     try {
         portalState.globalCollections = await fetchGlobalPortalCollections();
         if (!silent) {
-            showBanner('admin-feedback', '✅ Banco global atualizado com sucesso!', 'success');
+            showBanner('admin-feedback', 'Banco global atualizado com sucesso.', 'success');
         }
     } catch (error) {
         console.error('Erro ao carregar banco global:', error);
         if (!silent) {
-            showBanner('admin-feedback', '⚠️ Não foi possível carregar as perguntas globais agora. O modo local continua funcionando.', 'warning');
+            showBanner('admin-feedback', 'Não foi possível carregar as perguntas globais agora. O modo local continua funcionando.', 'warning');
         }
     } finally {
         portalState.loadingGlobal = false;
@@ -247,13 +427,14 @@ function showBanner(elementId, message, variant = 'info') {
         return;
     }
 
-    const styles = {
-        success: 'text-emerald-300 bg-emerald-950/60 border-emerald-700/60',
-        warning: 'text-amber-300 bg-amber-950/60 border-amber-700/60',
-        error: 'text-red-300 bg-red-950/60 border-red-700/60',
-        info: 'text-purple-200 bg-purple-950/50 border-purple-700/50',
-    };
-    el.className = `text-sm rounded-xl px-4 py-2.5 border ${styles[variant] || styles.info}`;
+    const variantClass = {
+        success: 'status-banner-success',
+        warning: 'status-banner-warning',
+        error: 'status-banner-error',
+        info: 'status-banner-info',
+    }[variant] || 'status-banner-info';
+
+    el.className = `status-banner ${variantClass} rounded-md px-4 py-3 text-sm`;
     el.textContent = message;
 }
 
@@ -270,30 +451,175 @@ function showSetupError(message) {
 }
 
 function switchTab(tabId) {
+    activeTabId = tabId;
     document.querySelectorAll('.tab-content').forEach((el) => el.classList.add('hidden'));
     const target = document.getElementById(tabId);
     if (target) target.classList.remove('hidden');
 
-    document.querySelectorAll('.nav-btn').forEach((btn) => {
-        const isActive = btn.dataset.tab === tabId;
-        btn.classList.toggle('bg-emerald-600', isActive);
-        btn.classList.toggle('text-white', isActive);
-        btn.classList.toggle('shadow-md', isActive);
-        btn.classList.toggle('bg-gray-800', !isActive);
-        btn.classList.toggle('text-gray-300', !isActive);
+    document.querySelectorAll('[data-tab]').forEach((btn) => {
+        if (btn.dataset.tab === tabId) {
+            btn.setAttribute('aria-current', 'page');
+        } else {
+            btn.removeAttribute('aria-current');
+        }
     });
+
+    if (tabId === 'tab-questoes') {
+        const merged = getMergedCollections();
+        if (!gameData.selectedCollectionKey && merged.length > 0) {
+            selectCollection(merged[0].key);
+        } else {
+            renderCollectionsList();
+            renderQuestionsPool();
+        }
+    }
 }
 
 // ==========================================
-// 3. ATUALIZAÇÕES DE INTERFACE (UI)
+// 4. ATUALIZAÇÕES DE INTERFACE (UI)
 // ==========================================
 function updateUI() {
     renderAdminUI();
     renderTeamsList();
     renderCollectionsList();
     renderQuestionsPool();
-    renderGameSelects();
+    renderSetupPickers();
     renderScoreboard();
+    updateSetupPreview();
+}
+
+function syncHiddenSelects() {
+    const colSelect = document.getElementById('game-collection-select');
+    const teamSelect = document.getElementById('game-active-team');
+    if (colSelect) colSelect.value = setupSelection.collectionKey;
+    if (teamSelect) teamSelect.value = setupSelection.teamIdx;
+}
+
+function handleSetupSelectSync() {
+    const colSelect = document.getElementById('game-collection-select');
+    const teamSelect = document.getElementById('game-active-team');
+    if (colSelect) setupSelection.collectionKey = colSelect.value;
+    if (teamSelect) setupSelection.teamIdx = teamSelect.value;
+    renderSetupPickers();
+    updateSetupPreview();
+}
+
+function chooseSetupCollection(idx) {
+    const col = getMergedCollections()[idx];
+    if (!col) return;
+    setupSelection.collectionKey = col.key;
+    syncHiddenSelects();
+    showSetupError('');
+    renderSetupPickers();
+    updateSetupPreview();
+}
+
+function chooseSetupTeam(idx) {
+    if (!gameData.teams[idx]) return;
+    setupSelection.teamIdx = String(idx);
+    syncHiddenSelects();
+    showSetupError('');
+    renderSetupPickers();
+    updateSetupPreview();
+}
+
+function renderSetupPickers() {
+    const merged = getMergedCollections();
+    const colSelect = document.getElementById('game-collection-select');
+    const teamSelect = document.getElementById('game-active-team');
+    const colGrid = document.getElementById('setup-collections-grid');
+    const teamGrid = document.getElementById('setup-teams-grid');
+
+    if (!setupSelection.collectionKey || !merged.some((c) => c.key === setupSelection.collectionKey)) {
+        setupSelection.collectionKey = merged.length > 0 ? merged[0].key : '';
+    }
+    if (setupSelection.teamIdx === '' || !gameData.teams[Number(setupSelection.teamIdx)]) {
+        setupSelection.teamIdx = gameData.teams.length > 0 ? '0' : '';
+    }
+
+    if (colSelect) {
+        colSelect.innerHTML =
+            `<option value="">Selecione a coleção...</option>` +
+            merged
+                .map((c) => {
+                    const scopeLabel = c.scope === 'global' ? 'Portal' : 'Local';
+                    return `<option value="${escapeHtml(c.key)}">${escapeHtml(c.name)} (${scopeLabel} · ${c.questions.length})</option>`;
+                })
+                .join('');
+        colSelect.value = setupSelection.collectionKey;
+    }
+
+    if (teamSelect) {
+        teamSelect.innerHTML =
+            `<option value="">Selecione a primeira equipe...</option>` +
+            gameData.teams.map((t, idx) => `<option value="${idx}">${escapeHtml(t.name)}</option>`).join('');
+        teamSelect.value = setupSelection.teamIdx;
+    }
+
+    if (colGrid) {
+        if (merged.length === 0) {
+            colGrid.innerHTML = `<div class="sm:col-span-2 panel-subtle rounded-xl p-4 text-sm text-muted">
+                Nenhuma coleção cadastrada. Crie uma coleção no Banco de Questões para começar.
+            </div>`;
+        } else {
+            colGrid.innerHTML = merged
+                .map((col, idx) => {
+                    const selected = setupSelection.collectionKey === col.key;
+                    const scopeLabel = col.scope === 'global' ? 'Portal' : 'Local';
+                    const qCount = col.questions.length;
+                    const qWord = qCount === 1 ? 'questão' : 'questões';
+                    const ariaLabel = `${col.name} (${scopeLabel}, ${qCount} ${qWord})`;
+                    return `<button type="button" onclick="chooseSetupCollection(${idx})" aria-label="${escapeHtml(ariaLabel)}" aria-pressed="${selected}" class="pick-card rounded-xl px-4 py-3.5 text-left flex items-center justify-between gap-3">
+                        <div class="min-w-0">
+                            <p class="text-sm font-semibold text-primary truncate">${escapeHtml(col.name)}</p>
+                            <p class="text-xs text-muted mt-0.5">${qCount} ${qWord} · ${scopeLabel}</p>
+                        </div>
+                        <span class="h-5 w-5 rounded-full border ${selected ? 'border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-ink)]' : 'border-soft bg-[var(--bg-surface)]'} inline-flex items-center justify-center shrink-0" aria-hidden="true">
+                            ${selected ? '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>' : ''}
+                        </span>
+                    </button>`;
+                })
+                .join('');
+        }
+    }
+
+    if (teamGrid) {
+        if (gameData.teams.length === 0) {
+            teamGrid.innerHTML = `<p class="text-sm text-muted">Nenhuma equipe cadastrada. Adicione equipes na aba Equipes.</p>`;
+        } else {
+            teamGrid.innerHTML = gameData.teams
+                .map((t, idx) => {
+                    const selected = setupSelection.teamIdx === String(idx);
+                    const initials = getTeamInitials(t.name);
+                    const styleAttr = getTeamColorStyle(idx);
+                    return `<button type="button" onclick="chooseSetupTeam(${idx})" aria-pressed="${selected}" style="${styleAttr}" class="pick-card rounded-xl pl-2.5 pr-4 h-11 text-sm font-medium inline-flex items-center gap-2.5 whitespace-nowrap">
+                        <span class="team-avatar h-6 w-6 rounded-md font-heading font-bold text-[10px] tracking-wide inline-flex items-center justify-center shrink-0" aria-hidden="true">${initials}</span>
+                        <span>${escapeHtml(t.name)}</span>
+                        <span class="text-xs text-muted">${t.score} pts</span>
+                    </button>`;
+                })
+                .join('');
+        }
+    }
+}
+
+function getTeamInitials(name) {
+    const words = String(name || '').trim().split(/\s+/).filter(Boolean);
+    const raw = words.length >= 2
+        ? `${words[0].charAt(0)}${words[1].charAt(0)}`
+        : (words[0] || '?').slice(0, 2);
+    return escapeHtml(raw.toUpperCase());
+}
+
+function getTeamColorStyle(idx) {
+    const slot = ((idx % 4) + 4) % 4;
+    return `--team-accent: var(--team-${slot}); --team-soft: var(--team-${slot}-soft);`;
+}
+
+function updateSetupPreview() {
+    const metaEl = document.getElementById('setup-preview-meta');
+    if (!metaEl) return;
+    metaEl.textContent = `+10 por acerto · -5 por erro · -3 pela dica IA · ${appSettings.roundDuration}s por questão`;
 }
 
 function renderAdminUI() {
@@ -301,7 +627,6 @@ function renderAdminUI() {
     const userInfo = document.getElementById('admin-user-info');
     const userEmail = document.getElementById('admin-user-email');
     const loginBtn = document.getElementById('btn-admin-login');
-    const storageBanner = document.getElementById('storage-mode-banner');
     const storageText = document.getElementById('storage-mode-text');
     const saveQuestionBtn = document.getElementById('btn-save-question');
 
@@ -324,39 +649,63 @@ function renderAdminUI() {
 
     if (portalState.isAdmin) {
         if (roleBadge) {
-            roleBadge.textContent = '🌐 Admin do Portal (Global)';
-            roleBadge.className = 'text-xs font-bold px-3 py-1 rounded-lg bg-emerald-950 text-emerald-300 border border-emerald-600/60 w-fit';
-        }
-        if (storageBanner) {
-            storageBanner.className = 'bg-emerald-950/40 border border-emerald-700/60 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-sm';
+            roleBadge.textContent = 'Admin ativo · Portal global';
+            roleBadge.className = 'text-xs font-semibold text-brand whitespace-nowrap shrink-0 sm:pt-1.5';
         }
         if (storageText) {
-            storageText.textContent = '🌐 Modo Administrador ativo: novas coleções e perguntas serão publicadas para TODOS os visitantes do portal.';
-            storageText.className = 'text-emerald-200 font-medium';
+            storageText.textContent = 'Modo administrador · novas coleções e perguntas são publicadas para todos os visitantes.';
+            storageText.className = 'text-brand font-medium';
         }
-        if (saveQuestionBtn) saveQuestionBtn.textContent = '🌐 Publicar Pergunta (Global)';
+        if (saveQuestionBtn) saveQuestionBtn.textContent = 'Publicar no portal';
     } else {
         if (roleBadge) {
-            roleBadge.textContent = portalState.user ? '💻 Sem Permissão Admin (Local)' : '💻 Modo Local';
-            roleBadge.className = 'text-xs font-bold px-3 py-1 rounded-lg bg-gray-800 text-gray-300 border border-gray-700 w-fit';
-        }
-        if (storageBanner) {
-            storageBanner.className = 'bg-gray-900 border border-gray-700 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-sm';
+            roleBadge.textContent = portalState.user ? 'Conta sem permissão Admin · Local' : 'Modo local';
+            roleBadge.className = 'text-xs font-medium text-muted whitespace-nowrap shrink-0 sm:pt-1.5';
         }
         if (storageText) {
-            storageText.textContent = '💻 Modo Local: novas coleções e perguntas ficam salvas apenas neste computador.';
-            storageText.className = 'text-gray-300';
+            storageText.textContent = 'Modo local · suas coleções e perguntas ficam salvas neste navegador.';
+            storageText.className = 'text-secondary';
         }
-        if (saveQuestionBtn) saveQuestionBtn.textContent = '💻 Salvar Pergunta (Local)';
+        if (saveQuestionBtn) saveQuestionBtn.textContent = 'Salvar questão';
     }
 }
 
 function renderTeamsList() {
-    document.getElementById('teams-list').innerHTML = gameData.teams
-        .map(
-            (t, idx) =>
-                `<li class="flex justify-between items-center py-2"><span>${escapeHtml(t.name)}</span><button onclick="removeTeam(${idx})" aria-label="Remover ${escapeHtml(t.name)}" class="text-xs text-red-400 bg-gray-800 px-2 py-1 rounded hover:bg-gray-700 transition-colors">Remover</button></li>`,
-        )
+    const listEl = document.getElementById('teams-list');
+    const countMeta = document.getElementById('teams-count-meta');
+    if (countMeta) {
+        const count = gameData.teams.length;
+        countMeta.textContent = count === 1 ? '1 equipe' : `${count} equipes`;
+    }
+
+    if (!listEl) return;
+    if (gameData.teams.length === 0) {
+        listEl.innerHTML = `<li class="py-8 text-sm text-muted">Nenhuma equipe cadastrada ainda. Use o campo acima para adicionar a primeira.</li>`;
+        return;
+    }
+
+    listEl.innerHTML = gameData.teams
+        .map((t, idx) => {
+            const safeName = escapeHtml(t.name);
+            const initials = getTeamInitials(t.name);
+            const styleAttr = getTeamColorStyle(idx);
+            return `<li style="${styleAttr}" class="flex flex-wrap justify-between items-center py-3.5 gap-3">
+                <div class="flex items-center gap-3 min-w-0">
+                    <span class="team-avatar h-9 w-9 rounded-xl font-heading font-extrabold text-xs tracking-wide inline-flex items-center justify-center shrink-0" aria-hidden="true">${initials}</span>
+                    <div class="min-w-0">
+                        <p class="font-semibold text-sm text-primary truncate">${safeName}</p>
+                        <p class="text-xs text-muted">${t.score} pontos</p>
+                    </div>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                    <button type="button" onclick="updateManualScore(${idx}, -10)" aria-label="Subtrair 10 pontos de ${safeName}" class="btn-secondary h-8 w-9 rounded-lg text-xs font-semibold">-10</button>
+                    <button type="button" onclick="updateManualScore(${idx}, 10)" aria-label="Somar 10 pontos para ${safeName}" class="btn-secondary h-8 w-9 rounded-lg text-xs font-semibold text-brand">+10</button>
+                    <button type="button" onclick="removeTeam(${idx})" aria-label="Remover ${safeName}" class="btn-ghost-danger h-8 px-2.5 rounded-lg text-xs font-medium shrink-0">
+                        Remover
+                    </button>
+                </div>
+            </li>`;
+        })
         .join('');
 }
 
@@ -380,28 +729,31 @@ function removeTeam(idx) {
 function renderCollectionsList() {
     const merged = getMergedCollections();
     const listEl = document.getElementById('collections-list');
+    const countEl = document.getElementById('collections-count-meta');
+    if (countEl) countEl.textContent = String(merged.length);
+    if (!listEl) return;
+
     if (merged.length === 0) {
-        listEl.innerHTML = `<p class="text-xs text-gray-500 py-2">Nenhuma coleção cadastrada ainda.</p>`;
+        listEl.innerHTML = `<p class="text-sm text-muted py-4">Nenhuma coleção cadastrada ainda.</p>`;
         return;
     }
 
     listEl.innerHTML = merged
         .map((col, idx) => {
             const isSelected = gameData.selectedCollectionKey === col.key;
-            const badge =
-                col.scope === 'global'
-                    ? `<span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-700/60">🌐 Portal</span>`
-                    : `<span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-gray-900 text-gray-300 border border-gray-700">💻 Local</span>`;
+            const scopeText = col.scope === 'global' ? 'Portal' : 'Local';
+            const qWord = col.questions.length === 1 ? 'questão' : 'questões';
             const canDelete = col.scope === 'local' || portalState.isAdmin;
             const deleteBtn = canDelete
-                ? `<button type="button" onclick="deleteCollectionByIndex(${idx}, event)" aria-label="Excluir coleção ${escapeHtml(col.name)}" class="text-red-400 hover:text-red-300 ml-2">🗑️</button>`
+                ? `<button type="button" onclick="deleteCollectionByIndex(${idx}, event)" aria-label="Excluir coleção ${escapeHtml(col.name)}" class="h-8 w-8 inline-flex items-center justify-center rounded text-muted hover:text-[var(--danger-text)] hover:bg-[var(--danger-soft)] transition-colors shrink-0">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>
+                   </button>`
                 : '';
 
-            return `<div class="p-2 rounded ${isSelected ? 'bg-gray-700 border border-emerald-500/60' : 'bg-gray-800 hover:bg-gray-700'} flex justify-between items-center text-sm mt-2 transition-colors">
-                <button type="button" onclick="selectCollectionByIndex(${idx})" class="flex-1 text-left cursor-pointer flex items-center gap-2 min-w-0">
-                    <span class="truncate">${escapeHtml(col.name)}</span>
-                    ${badge}
-                    <span class="text-xs text-gray-400">(${col.questions.length})</span>
+            return `<div class="pick-card ${isSelected ? 'is-selected' : ''} rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2">
+                <button type="button" onclick="selectCollectionByIndex(${idx})" class="flex-1 text-left min-w-0">
+                    <p class="text-sm font-semibold text-primary truncate">${escapeHtml(col.name)}</p>
+                    <p class="text-xs text-muted mt-0.5">${col.questions.length} ${qWord} · ${scopeText}</p>
                 </button>
                 ${deleteBtn}
             </div>`;
@@ -414,7 +766,7 @@ async function addCollection(e) {
     const input = document.getElementById('collection-name-input');
     const validation = validateCollectionName(input.value);
     if (!validation.valid) {
-        showBanner('question-bank-feedback', `⚠️ ${validation.error}`, 'warning');
+        showBanner('question-bank-feedback', validation.error, 'warning');
         return;
     }
 
@@ -428,25 +780,26 @@ async function addCollection(e) {
                 portalState.globalCollections.push(created);
             }
             input.value = '';
-            showBanner('question-bank-feedback', `🌐 Coleção "${name}" publicada para todos os visitantes do portal!`, 'success');
+            showBanner('question-bank-feedback', `Coleção "${name}" publicada para todos os visitantes do portal.`, 'success');
             updateUI();
             selectCollection(name);
+            toggleQuestionComposer(true);
         } catch (error) {
             console.error('Erro ao criar coleção global:', error);
-            showBanner('question-bank-feedback', '⚠️ Falha ao publicar coleção global no servidor.', 'error');
+            showBanner('question-bank-feedback', 'Falha ao publicar coleção global no servidor.', 'error');
         }
         return;
     }
 
-    // Modo Local (sem login admin)
     if (!gameData.collections[name]) {
         gameData.collections[name] = [];
     }
     input.value = '';
     saveToStorage();
-    showBanner('question-bank-feedback', `💻 Coleção "${name}" salva localmente neste computador.`, 'info');
+    showBanner('question-bank-feedback', `Coleção "${name}" salva localmente neste computador.`, 'info');
     updateUI();
     selectCollection(name);
+    toggleQuestionComposer(true);
 }
 
 function selectCollectionByIndex(idx) {
@@ -461,7 +814,7 @@ async function deleteCollectionByIndex(idx, ev) {
 
     if (col.scope === 'global') {
         if (!portalState.isAdmin) {
-            showBanner('question-bank-feedback', '⚠️ Apenas o administrador pode excluir coleções globais do portal.', 'warning');
+            showBanner('question-bank-feedback', 'Apenas administradores podem excluir coleções globais do portal.', 'warning');
             return;
         }
         try {
@@ -471,16 +824,16 @@ async function deleteCollectionByIndex(idx, ev) {
                 delete gameData.collections[col.name];
                 saveToStorage();
             }
-            showBanner('question-bank-feedback', `🌐 Coleção global "${col.name}" removida do portal.`, 'info');
+            showBanner('question-bank-feedback', `Coleção global "${col.name}" removida do portal.`, 'info');
         } catch (error) {
             console.error('Erro ao excluir coleção global:', error);
-            showBanner('question-bank-feedback', '⚠️ Não foi possível excluir a coleção global.', 'error');
+            showBanner('question-bank-feedback', 'Não foi possível excluir a coleção global.', 'error');
             return;
         }
     } else {
         delete gameData.collections[col.name];
         saveToStorage();
-        showBanner('question-bank-feedback', `💻 Coleção local "${col.name}" removida deste computador.`, 'info');
+        showBanner('question-bank-feedback', `Coleção local "${col.name}" removida deste computador.`, 'info');
     }
 
     if (gameData.selectedCollectionKey === col.key) {
@@ -489,57 +842,101 @@ async function deleteCollectionByIndex(idx, ev) {
     updateUI();
 }
 
+function toggleQuestionComposer(forceState) {
+    const form = document.getElementById('form-add-question');
+    const btn = document.getElementById('btn-toggle-composer');
+    if (!form) return;
+    composerOpen = typeof forceState === 'boolean' ? forceState : !composerOpen;
+    form.classList.toggle('hidden', !composerOpen);
+    if (btn) {
+        btn.textContent = composerOpen ? 'Ocultar formulário' : '+ Nova questão';
+    }
+    if (composerOpen) {
+        document.getElementById('q-text')?.focus();
+    }
+}
+
 function selectCollection(key) {
     gameData.selectedCollectionKey = key;
-    const col = key ? findMergedCollection(key) : null;
-    document.getElementById('selected-collection-title').innerText = col ? col.name : 'Nenhuma';
-    if (col) {
-        document.getElementById('form-add-question').classList.remove('hidden');
-        renderQuestionsPool();
-    } else {
-        document.getElementById('form-add-question').classList.add('hidden');
-        document.getElementById('questions-pool-list').innerHTML = '';
-    }
+    saveToStorage();
+    renderQuestionsPool();
     renderCollectionsList();
 }
 
 function renderQuestionsPool() {
     const poolEl = document.getElementById('questions-pool-list');
-    if (!gameData.selectedCollectionKey) {
-        poolEl.innerHTML = '';
-        return;
-    }
-    const col = findMergedCollection(gameData.selectedCollectionKey);
+    const titleEl = document.getElementById('selected-collection-title');
+    const scopeEl = document.getElementById('selected-collection-scope');
+    const toggleBtn = document.getElementById('btn-toggle-composer');
+    const formEl = document.getElementById('form-add-question');
+
+    const col = gameData.selectedCollectionKey ? findMergedCollection(gameData.selectedCollectionKey) : null;
+
     if (!col) {
-        document.getElementById('selected-collection-title').innerText = 'Nenhuma';
-        document.getElementById('form-add-question').classList.add('hidden');
-        poolEl.innerHTML = '';
+        if (titleEl) titleEl.textContent = 'Selecione uma coleção';
+        if (scopeEl) scopeEl.textContent = '';
+        toggleBtn?.classList.add('hidden');
+        formEl?.classList.add('hidden');
+        composerOpen = false;
+        if (poolEl) {
+            poolEl.innerHTML = `<p class="text-sm text-muted py-8">Escolha uma coleção ao lado para consultar ou adicionar questões.</p>`;
+        }
         return;
     }
 
+    const qCount = col.questions.length;
+    const qWord = qCount === 1 ? 'questão' : 'questões';
+    if (titleEl) titleEl.textContent = col.name;
+    if (scopeEl) {
+        scopeEl.textContent = `${col.scope === 'global' ? 'Portal global' : 'Salva localmente'} · ${qCount} ${qWord}`;
+    }
+    toggleBtn?.classList.remove('hidden');
+    if (toggleBtn) {
+        toggleBtn.textContent = composerOpen ? 'Ocultar formulário' : '+ Nova questão';
+    }
+    formEl?.classList.toggle('hidden', !composerOpen);
+
     if (col.questions.length === 0) {
-        poolEl.innerHTML = `<p class="text-xs text-gray-500 py-2">Nenhuma pergunta nesta coleção ainda.</p>`;
+        poolEl.innerHTML = `<div class="py-8 space-y-3">
+            <p class="text-sm text-muted">Esta coleção ainda não tem perguntas.</p>
+            <button type="button" onclick="toggleQuestionComposer(true)" class="btn-secondary h-9 px-4 rounded-xl text-xs font-semibold">
+                Adicionar primeira questão
+            </button>
+        </div>`;
         return;
     }
 
     poolEl.innerHTML = col.questions
         .map((q, i) => {
-            const badge =
-                q.scope === 'global'
-                    ? `<span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-700/60 shrink-0">🌐 Portal</span>`
-                    : `<span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-gray-900 text-gray-300 border border-gray-700 shrink-0">💻 Local</span>`;
+            const scopeText = q.scope === 'global' ? 'Portal' : 'Local';
             const canDelete = q.scope === 'local' || portalState.isAdmin;
             const deleteBtn = canDelete
-                ? `<button type="button" onclick="deleteQuestion(${i})" aria-label="Excluir questão ${i + 1}" class="text-red-400 font-bold ml-3 hover:text-red-300 shrink-0">X</button>`
+                ? `<button type="button" onclick="deleteQuestion(${i})" aria-label="Excluir questão ${i + 1}" class="btn-ghost-danger h-8 px-2.5 rounded-lg text-xs font-medium shrink-0">Excluir</button>`
                 : '';
 
-            return `<div class="bg-gray-800 p-3 text-xs flex justify-between items-center gap-2 mt-1 rounded border border-gray-700">
-                <div class="flex items-center gap-2 min-w-0">
-                    ${badge}
-                    <span class="break-words">${escapeHtml(q.text)}</span>
+            const optionsHtml = ['A', 'B', 'C']
+                .map((letter) => {
+                    const isRight = q.correct === letter;
+                    const optVal = q.options?.[letter] ?? '';
+                    return `<div class="flex items-baseline gap-1.5 text-xs ${isRight ? 'text-[var(--success-text)] font-semibold' : 'text-secondary'}">
+                        <span class="font-semibold shrink-0">${letter})</span>
+                        <span class="break-words">${escapeHtml(optVal)}${isRight ? ' ✓' : ''}</span>
+                    </div>`;
+                })
+                .join('');
+
+            return `<article class="py-4 space-y-2.5">
+                <div class="flex items-start justify-between gap-4">
+                    <div class="min-w-0 space-y-0.5">
+                        <p class="text-xs text-muted">Questão ${i + 1} · ${scopeText} · Resposta ${escapeHtml(q.correct)}</p>
+                        <h3 class="text-[15px] font-semibold text-primary leading-snug break-words">${escapeHtml(q.text)}</h3>
+                    </div>
+                    ${deleteBtn}
                 </div>
-                ${deleteBtn}
-            </div>`;
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-0.5">
+                    ${optionsHtml}
+                </div>
+            </article>`;
         })
         .join('');
 }
@@ -560,7 +957,7 @@ async function addQuestion(e) {
     });
 
     if (!validation.valid) {
-        showBanner('question-bank-feedback', `⚠️ ${validation.error}`, 'warning');
+        showBanner('question-bank-feedback', validation.error, 'warning');
         return;
     }
 
@@ -570,7 +967,6 @@ async function addQuestion(e) {
         try {
             let targetGlobalId = col.globalId;
             if (!targetGlobalId) {
-                // Admin adicionando pergunta em coleção que só existia localmente -> promove coleção para global
                 const createdCol = await createGlobalPortalCollection(col.name);
                 portalState.globalCollections.push(createdCol);
                 targetGlobalId = createdCol.id;
@@ -581,23 +977,22 @@ async function addQuestion(e) {
                 targetCol.questions.push(createdQ);
             }
             clearQuestionForm();
-            showBanner('question-bank-feedback', '🌐 Pergunta publicada no portal! Todos os visitantes já podem jogar com ela.', 'success');
+            showBanner('question-bank-feedback', 'Pergunta publicada no portal para todos os visitantes.', 'success');
             updateUI();
         } catch (error) {
             console.error('Erro ao publicar pergunta global:', error);
-            showBanner('question-bank-feedback', '⚠️ Não foi possível publicar a pergunta global.', 'error');
+            showBanner('question-bank-feedback', 'Não foi possível publicar a pergunta global.', 'error');
         }
         return;
     }
 
-    // Modo Local (sem login admin)
     if (!Array.isArray(gameData.collections[col.name])) {
         gameData.collections[col.name] = [];
     }
     gameData.collections[col.name].push(qData);
     clearQuestionForm();
     saveToStorage();
-    showBanner('question-bank-feedback', '💻 Pergunta salva localmente apenas neste computador.', 'info');
+    showBanner('question-bank-feedback', 'Pergunta salva localmente apenas neste computador.', 'info');
     updateUI();
 }
 
@@ -616,7 +1011,7 @@ async function deleteQuestion(idx) {
     const target = col.questions[idx];
     if (target.scope === 'global') {
         if (!portalState.isAdmin) {
-            showBanner('question-bank-feedback', '⚠️ Apenas o administrador pode excluir perguntas globais.', 'warning');
+            showBanner('question-bank-feedback', 'Apenas administradores podem excluir perguntas globais.', 'warning');
             return;
         }
         try {
@@ -625,11 +1020,11 @@ async function deleteQuestion(idx) {
             if (globalCol) {
                 globalCol.questions = globalCol.questions.filter((q) => q.id !== target.id);
             }
-            showBanner('question-bank-feedback', '🌐 Pergunta global removida do portal.', 'info');
+            showBanner('question-bank-feedback', 'Pergunta global removida do portal.', 'info');
             updateUI();
         } catch (error) {
             console.error('Erro ao excluir pergunta global:', error);
-            showBanner('question-bank-feedback', '⚠️ Não foi possível excluir a pergunta global.', 'error');
+            showBanner('question-bank-feedback', 'Não foi possível excluir a pergunta global.', 'error');
         }
         return;
     }
@@ -638,51 +1033,51 @@ async function deleteQuestion(idx) {
     if (Array.isArray(localArr)) {
         localArr.splice(target.localIndex, 1);
         saveToStorage();
-        showBanner('question-bank-feedback', '💻 Pergunta local removida deste computador.', 'info');
+        showBanner('question-bank-feedback', 'Pergunta local removida deste computador.', 'info');
         updateUI();
     }
 }
 
-function renderGameSelects() {
-    const colSelect = document.getElementById('game-collection-select');
-    const teamSelect = document.getElementById('game-active-team');
-    const prevCol = colSelect.value;
-    const prevTeam = teamSelect.value;
-
-    const merged = getMergedCollections();
-
-    colSelect.innerHTML =
-        `<option value="">Selecione o Banco de Dados...</option>` +
-        merged
-            .map((c) => {
-                const icon = c.scope === 'global' ? '🌐' : '💻';
-                return `<option value="${escapeHtml(c.key)}">${icon} ${escapeHtml(c.name)} (${c.questions.length})</option>`;
-            })
-            .join('');
-
-    teamSelect.innerHTML =
-        `<option value="">Selecione a Primeira Equipe...</option>` +
-        gameData.teams.map((t, idx) => `<option value="${idx}">${escapeHtml(t.name)}</option>`).join('');
-
-    if (prevCol && merged.some((c) => c.key === prevCol)) colSelect.value = prevCol;
-    if (prevTeam !== '' && gameData.teams[Number(prevTeam)]) teamSelect.value = prevTeam;
-}
-
 function renderScoreboard() {
-    document.getElementById('game-scoreboard').innerHTML = gameData.teams
+    const boardEl = document.getElementById('game-scoreboard');
+    if (!boardEl) return;
+
+    if (gameData.teams.length === 0) {
+        boardEl.innerHTML = '';
+        return;
+    }
+
+    const colClass =
+        gameData.teams.length === 1
+            ? 'grid-cols-1'
+            : gameData.teams.length === 2
+              ? 'grid-cols-1 sm:grid-cols-2'
+              : 'grid-cols-1 sm:grid-cols-3';
+    boardEl.className = `grid ${colClass} gap-3`;
+
+    boardEl.innerHTML = gameData.teams
         .map((t, idx) => {
             const safeName = escapeHtml(t.name);
-            return `
-        <div class="bg-gray-800 p-3 rounded-xl flex justify-between items-center mt-2 border border-gray-700 shadow-md transition-all">
-            <div>
-                <span class="block font-bold">${safeName}</span>
-                <span class="text-xl font-mono text-emerald-400">${t.score} pts</span>
-            </div>
-            <div class="flex flex-col gap-1 ml-2">
-                <button onclick="updateManualScore(${idx}, 10)" aria-label="Adicionar 10 pontos para ${safeName}" class="bg-emerald-700 hover:bg-emerald-600 text-white px-3 py-1 rounded text-xs font-bold transition-colors shadow">+10</button>
-                <button onclick="updateManualScore(${idx}, -10)" aria-label="Remover 10 pontos de ${safeName}" class="bg-red-800 hover:bg-red-700 text-white px-3 py-1 rounded text-xs font-bold transition-colors shadow">-10</button>
-            </div>
-        </div>`;
+            const initials = getTeamInitials(t.name);
+            const styleAttr = getTeamColorStyle(idx);
+            const isActiveTurn = activeGame.isRunning && activeGame.currentTeamIdx === idx;
+
+            return `<div style="${styleAttr}" class="score-chip ${isActiveTurn ? 'is-active' : ''} rounded-2xl px-4 py-3 flex items-center justify-between gap-3">
+                <div class="flex items-center gap-3 min-w-0">
+                    <span class="team-avatar h-9 w-9 rounded-xl font-heading font-extrabold text-xs tracking-wide inline-flex items-center justify-center shrink-0" aria-hidden="true">${initials}</span>
+                    <div class="min-w-0">
+                        <p class="font-semibold text-sm text-primary truncate">${safeName}</p>
+                        <p class="text-xs ${isActiveTurn ? 'font-semibold' : 'text-muted'}" ${isActiveTurn ? 'style="color: var(--team-accent);"' : ''}>${isActiveTurn ? 'Sua vez' : 'Aguardando'}</p>
+                    </div>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                    <span class="font-heading text-2xl font-extrabold text-primary tabular-nums">${t.score}</span>
+                    <div class="flex items-center gap-1">
+                        <button type="button" onclick="updateManualScore(${idx}, -10)" aria-label="Remover 10 pontos de ${safeName}" class="btn-secondary h-7 w-7 rounded-lg text-xs font-semibold">-</button>
+                        <button type="button" onclick="updateManualScore(${idx}, 10)" aria-label="Adicionar 10 pontos para ${safeName}" class="btn-secondary h-7 w-7 rounded-lg text-xs font-semibold text-brand">+</button>
+                    </div>
+                </div>
+            </div>`;
         })
         .join('');
 }
@@ -692,121 +1087,263 @@ function updateManualScore(teamIdx, amount) {
     gameData.teams[teamIdx].score = applyScoreDelta(gameData.teams[teamIdx].score, amount);
     saveToStorage();
     renderScoreboard();
+    renderTeamsList();
+    renderSetupPickers();
 }
 
 // ==========================================
-// 4. LÓGICA DE JOGO E ARENA
+// 5. LÓGICA DE JOGO E ARENA
 // ==========================================
+function setArenaStage(stage) {
+    const setupEl = document.getElementById('game-setup-screen');
+    const arenaEl = document.getElementById('game-arena-screen');
+    const summaryEl = document.getElementById('game-summary-screen');
+
+    setupEl?.classList.toggle('hidden', stage !== 'setup');
+    arenaEl?.classList.toggle('hidden', stage !== 'playing');
+    summaryEl?.classList.toggle('hidden', stage !== 'summary');
+}
+
 function startGame() {
-    const key = document.getElementById('game-collection-select').value;
-    const teamIdx = document.getElementById('game-active-team').value;
+    const key = setupSelection.collectionKey || document.getElementById('game-collection-select')?.value;
+    const teamIdx = setupSelection.teamIdx !== '' ? setupSelection.teamIdx : document.getElementById('game-active-team')?.value;
 
     if (!key || teamIdx === '') {
-        showSetupError('Atenção: Selecione a coleção e a equipe inicial antes de começar!');
+        showSetupError('Selecione um caderno de questões e a equipe inicial antes de começar.');
         return;
     }
 
     const col = findMergedCollection(key);
     const questions = col ? col.questions : [];
     if (questions.length === 0) {
-        showSetupError('A coleção selecionada não possui perguntas. Adicione questões no Banco de Dados.');
+        showSetupError('A coleção selecionada ainda não possui perguntas. Adicione questões no Banco de Questões.');
         return;
     }
 
     showSetupError('');
     initAudio();
     activeGame.isRunning = true;
+    activeGame.collectionKey = key;
+    activeGame.totalQuestions = questions.length;
+    activeGame.questionNumber = 0;
     activeGame.remainingQuestions = [...questions];
 
-    document.getElementById('game-setup-screen').classList.add('hidden');
-    document.getElementById('game-arena-screen').classList.remove('hidden');
-
+    setArenaStage('playing');
     drawQuestion(parseInt(teamIdx, 10));
 }
 
+function replayCurrentCollection() {
+    if (activeGame.collectionKey) {
+        setupSelection.collectionKey = activeGame.collectionKey;
+    }
+    if (setupSelection.teamIdx === '' && gameData.teams.length > 0) {
+        setupSelection.teamIdx = '0';
+    }
+    startGame();
+}
+
 function encerrarPartida() {
-    clearInterval(timerInterval);
+    stopTimer();
     clearInterval(typingInterval);
     activeGame.isRunning = false;
     activeGame.currentQuestion = null;
-    document.getElementById('game-arena-screen').classList.add('hidden');
-    document.getElementById('game-setup-screen').classList.remove('hidden');
+    activeGame.currentTeamIdx = -1;
+    setArenaStage('setup');
+    renderSetupPickers();
+    renderScoreboard();
+}
+
+function renderRoundSummary() {
+    stopTimer();
+    clearInterval(typingInterval);
+    activeGame.isRunning = false;
+    activeGame.currentQuestion = null;
+
+    const summary = computeMatchSummary(gameData.teams);
+    const headlineEl = document.getElementById('summary-headline');
+    const subtitleEl = document.getElementById('summary-subtitle');
+    const standingsEl = document.getElementById('summary-standings');
+
+    if (summary.standings.length === 0) {
+        if (headlineEl) headlineEl.textContent = 'Rodada encerrada';
+        if (subtitleEl) subtitleEl.textContent = 'Todas as questões deste caderno foram concluídas.';
+        if (standingsEl) standingsEl.innerHTML = '';
+    } else if (summary.isTie) {
+        const names = summary.winners.map((w) => w.name).join(' e ');
+        if (headlineEl) headlineEl.textContent = `Empate na liderança: ${names}`;
+        if (subtitleEl) subtitleEl.textContent = `Placar igualado em ${summary.topScore} pontos após ${activeGame.totalQuestions} questões.`;
+    } else {
+        const winner = summary.winners[0];
+        if (headlineEl) headlineEl.textContent = `${winner.name} vence a rodada`;
+        if (subtitleEl) subtitleEl.textContent = `Liderança com ${winner.score} pontos após ${activeGame.totalQuestions} questões.`;
+    }
+
+    if (standingsEl) {
+        standingsEl.innerHTML = summary.standings
+            .map((team, idx) => {
+                const pos = `${idx + 1}º`;
+                const isLead = team.score === summary.topScore && summary.topScore > 0;
+                const teamIndex = gameData.teams.findIndex((t) => t.name === team.name);
+                const styleAttr = getTeamColorStyle(teamIndex >= 0 ? teamIndex : idx);
+                const initials = getTeamInitials(team.name);
+                return `<div style="${styleAttr}" class="${isLead ? 'podium-first' : 'panel-subtle'} rounded-2xl px-4 py-3.5 flex items-center justify-between gap-4">
+                    <div class="flex items-center gap-3 min-w-0">
+                        <span class="text-sm font-heading font-extrabold ${isLead ? 'text-brand' : 'text-muted'} w-6">${pos}</span>
+                        <span class="team-avatar h-8 w-8 rounded-lg font-heading font-extrabold text-xs inline-flex items-center justify-center shrink-0" aria-hidden="true">${initials}</span>
+                        <span class="font-semibold text-primary truncate">${escapeHtml(team.name)}</span>
+                        ${isLead ? `<span class="text-xs font-semibold text-brand whitespace-nowrap">· Líder</span>` : ''}
+                    </div>
+                    <span class="font-heading text-xl font-extrabold text-primary tabular-nums shrink-0">${team.score} pts</span>
+                </div>`;
+            })
+            .join('');
+    }
+
+    setArenaStage('summary');
+    renderScoreboard();
+}
+
+function updateTimerButtonUI(running) {
+    const labelEl = document.getElementById('btn-timer-label');
+    const iconEl = document.getElementById('btn-timer-icon');
+    if (labelEl) labelEl.textContent = running ? 'Pausar tempo' : 'Iniciar tempo';
+    if (iconEl) {
+        iconEl.innerHTML = running
+            ? '<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>'
+            : '<polygon points="6 4 20 12 6 20 6 4"/>';
+    }
+}
+
+function stopTimer() {
+    clearInterval(timerInterval);
+    timerInterval = null;
+    timerRunning = false;
+    updateTimerButtonUI(false);
 }
 
 function drawQuestion(teamIdx) {
-    clearInterval(timerInterval);
+    stopTimer();
     clearInterval(typingInterval);
-    document.getElementById('ai-feedback-box').classList.add('hidden');
+    document.getElementById('ai-feedback-box')?.classList.add('hidden');
 
     if (activeGame.remainingQuestions.length === 0) {
-        activeGame.currentQuestion = null;
-        document.getElementById('game-question-text').innerText = 'Fim do Banco de Questões! 🏆';
-        document.getElementById('game-options-container').innerHTML = '';
-        document.getElementById('game-timer').innerText = '00';
-        document.getElementById('game-questions-counter').innerText = 'Restam: 0';
+        renderRoundSummary();
         return;
     }
 
     activeGame.currentTeamIdx = getNextTeamIndex(activeGame.currentTeamIdx, gameData.teams.length, teamIdx);
     const activeTeam = gameData.teams[activeGame.currentTeamIdx];
-    document.getElementById('game-current-team-display').innerText = activeTeam ? `Vez da: ${activeTeam.name}` : 'Equipe: ?';
+    document.getElementById('game-current-team-display').innerText = activeTeam ? `Vez de ${activeTeam.name}` : 'Equipe';
+    const turnAvatar = document.getElementById('game-current-team-avatar');
+    if (turnAvatar && activeTeam) {
+        turnAvatar.textContent = getTeamInitials(activeTeam.name);
+        turnAvatar.setAttribute('style', getTeamColorStyle(activeGame.currentTeamIdx));
+    }
 
     const drawn = drawRandomQuestion(activeGame.remainingQuestions);
     activeGame.currentQuestion = drawn.question;
     activeGame.remainingQuestions = drawn.remaining;
+    activeGame.questionNumber += 1;
     activeGame.revealed = false;
 
-    document.getElementById('game-questions-counter').innerText = `Restam: ${activeGame.remainingQuestions.length}`;
+    document.getElementById('game-questions-counter').innerText =
+        `Questão ${activeGame.questionNumber} de ${activeGame.totalQuestions}`;
     document.getElementById('game-question-text').innerText = activeGame.currentQuestion.text;
+
+    const oracleBtn = document.getElementById('btn-oraculo');
+    if (oracleBtn) oracleBtn.disabled = false;
 
     const opts = activeGame.currentQuestion.options;
     document.getElementById('game-options-container').innerHTML = Object.keys(opts)
         .map(
             (l) => `
-        <button onclick="verificarResposta('${l}')" id="opt-btn-${l}" class="w-full text-left bg-gray-800 hover:bg-gray-700 border border-gray-700 p-4 rounded-xl text-base md:text-lg font-medium transition-all shadow-md">
-            <span class="bg-gray-950 text-emerald-400 font-bold px-3 py-1 rounded mr-3 border border-gray-700">${escapeHtml(l)}</span>${escapeHtml(opts[l])}
+        <button type="button" onclick="verificarResposta('${l}')" id="opt-btn-${l}" class="option-card w-full text-left px-4 py-4 rounded-xl flex items-center justify-between gap-4">
+            <span class="flex items-center gap-3.5 min-w-0">
+                <span class="option-letter h-9 w-9 rounded-lg font-heading text-sm font-bold inline-flex items-center justify-center shrink-0">${escapeHtml(l)}</span>
+                <span class="text-sm sm:text-base font-medium leading-snug break-words">${escapeHtml(opts[l])}</span>
+            </span>
+            <span id="opt-state-${l}" class="text-xs font-semibold whitespace-nowrap shrink-0"></span>
         </button>
     `,
         )
         .join('');
 
-    timeLeft = 30;
+    timeLeft = appSettings.roundDuration;
     updateTimerVisual();
+    renderScoreboard();
+}
+
+function toggleCountdown() {
+    if (activeGame.revealed || !activeGame.currentQuestion) return;
+    if (timerRunning) {
+        stopTimer();
+        const stateEl = document.getElementById('timer-state-label');
+        if (stateEl) stateEl.textContent = 'Pausado';
+        return;
+    }
+    startCountdown();
 }
 
 function startCountdown() {
     if (activeGame.revealed || !activeGame.currentQuestion) return;
-    clearInterval(timerInterval);
+    stopTimer();
+    timerRunning = true;
+    updateTimerButtonUI(true);
+    updateTimerVisual();
+
     timerInterval = setInterval(() => {
         timeLeft--;
         updateTimerVisual();
         if (timeLeft <= 5 && timeLeft > 0) soundTick();
         if (timeLeft <= 0) {
-            clearInterval(timerInterval);
+            stopTimer();
             document.getElementById('game-timer').innerText = '00';
+            document.getElementById('timer-state-label').innerText = 'Esgotado';
             soundError();
             penalizarEquipe();
             revelarGabarito();
-            document.getElementById('game-question-text').innerText = 'TEMPO ESGOTADO!';
+            document.getElementById('game-question-text').innerText = 'Tempo esgotado nesta questão.';
         }
     }, 1000);
 }
 
 function updateTimerVisual() {
     const t = document.getElementById('game-timer');
-    t.innerText = timeLeft.toString().padStart(2, '0');
-    if (timeLeft <= 5) t.className = 'text-3xl font-mono font-black text-red-500 glow-red';
-    else if (timeLeft <= 15) t.className = 'text-3xl font-mono font-black text-amber-500';
-    else t.className = 'text-3xl font-mono font-black text-emerald-400';
+    const stateEl = document.getElementById('timer-state-label');
+    const bar = document.getElementById('timer-progress-bar');
+    if (!t) return;
+
+    t.innerText = Math.max(0, timeLeft).toString().padStart(2, '0');
+    const ratio = Math.max(0, Math.min(1, timeLeft / appSettings.roundDuration));
+    if (bar) {
+        bar.style.transform = `scaleX(${ratio})`;
+        bar.classList.remove('is-warn', 'is-danger');
+    }
+
+    if (timeLeft <= 5) {
+        t.className = 'text-2xl sm:text-3xl font-mono font-semibold text-[var(--danger)]';
+        if (bar) bar.classList.add('is-danger');
+        if (stateEl) stateEl.textContent = timeLeft === 0 ? 'Esgotado' : 'Últimos segundos';
+    } else if (timeLeft <= Math.ceil(appSettings.roundDuration / 2)) {
+        t.className = 'text-2xl sm:text-3xl font-mono font-semibold text-[var(--hint-text)]';
+        if (bar) bar.classList.add('is-warn');
+        if (stateEl) stateEl.textContent = timerRunning ? 'Contando' : 'Pronto';
+    } else {
+        t.className = 'text-2xl sm:text-3xl font-mono font-semibold text-primary';
+        if (stateEl) stateEl.textContent = timerRunning ? 'Contando' : 'Pronto';
+    }
 }
 
 // ==========================================
-// 5. JULGAMENTO DE RESPOSTAS
+// 6. JULGAMENTO DE RESPOSTAS
 // ==========================================
 function verificarResposta(letraEscolhida) {
     if (activeGame.revealed || !activeGame.currentQuestion) return;
-    clearInterval(timerInterval);
+    stopTimer();
     activeGame.revealed = true;
+
+    const oracleBtn = document.getElementById('btn-oraculo');
+    if (oracleBtn) oracleBtn.disabled = true;
 
     const q = activeGame.currentQuestion;
     const team = gameData.teams[activeGame.currentTeamIdx];
@@ -816,52 +1353,84 @@ function verificarResposta(letraEscolhida) {
         team.score = applyScoreDelta(team.score, result.scoreDelta);
     }
 
+    const chosenBtn = document.getElementById(`opt-btn-${letraEscolhida}`);
+    const chosenState = document.getElementById(`opt-state-${letraEscolhida}`);
+
     if (result.isCorrect) {
         soundSuccess();
-        document.getElementById(`opt-btn-${letraEscolhida}`).className =
-            'w-full text-left bg-emerald-900 border-2 border-emerald-400 p-4 rounded-xl text-white font-bold transform scale-105 transition-all shadow-lg glow-green';
-        revelarGabarito();
+        if (chosenBtn) chosenBtn.classList.add('is-correct');
+        if (chosenState) {
+            chosenState.textContent = '✓ Correta (+10)';
+            chosenState.className = 'text-xs font-semibold text-[var(--success-text)] whitespace-nowrap shrink-0';
+        }
+        revelarGabarito(letraEscolhida);
     } else {
         soundError();
-        document.getElementById(`opt-btn-${letraEscolhida}`).className =
-            'w-full text-left bg-red-950 border-2 border-red-500 p-4 rounded-xl text-white opacity-50';
-        revelarGabarito();
+        if (chosenBtn) chosenBtn.classList.add('is-wrong');
+        if (chosenState) {
+            chosenState.textContent = '✕ Incorreta (-5)';
+            chosenState.className = 'text-xs font-semibold text-[var(--danger-text)] whitespace-nowrap shrink-0';
+        }
+        revelarGabarito(letraEscolhida);
         explicarErroComIA(letraEscolhida);
     }
+
+    Object.keys(q.options).forEach((l) => {
+        const btn = document.getElementById(`opt-btn-${l}`);
+        if (!btn) return;
+        btn.disabled = true;
+        if (l !== q.correct && l !== letraEscolhida) {
+            btn.classList.add('is-muted');
+        }
+    });
+
     saveToStorage();
     renderScoreboard();
+    renderTeamsList();
+    renderSetupPickers();
 }
 
 function penalizarEquipe() {
     activeGame.revealed = true;
+    const oracleBtn = document.getElementById('btn-oraculo');
+    if (oracleBtn) oracleBtn.disabled = true;
+
     const team = gameData.teams[activeGame.currentTeamIdx];
     if (team) {
         team.score = applyScoreDelta(team.score, SCORE_RULES.TIMEOUT);
     }
     saveToStorage();
     renderScoreboard();
+    renderTeamsList();
+    renderSetupPickers();
 }
 
-function revelarGabarito() {
+function revelarGabarito(alreadyMarkedLetter = null) {
     if (!activeGame.currentQuestion) return;
-    Object.keys(activeGame.currentQuestion.options).forEach((l) => {
-        if (l === activeGame.currentQuestion.correct) {
-            const btn = document.getElementById(`opt-btn-${l}`);
-            if (btn) btn.classList.add('ring-2', 'ring-emerald-400', 'bg-emerald-950');
-        }
-    });
+    const correctLetter = activeGame.currentQuestion.correct;
+    const btn = document.getElementById(`opt-btn-${correctLetter}`);
+    const state = document.getElementById(`opt-state-${correctLetter}`);
+    if (btn) {
+        btn.classList.add('is-correct');
+    }
+    if (state && alreadyMarkedLetter !== correctLetter) {
+        state.textContent = '✓ Resposta certa';
+        state.className = 'text-xs font-semibold text-[var(--success-text)] whitespace-nowrap shrink-0';
+    }
 }
 
 // ==========================================
-// 6. INTEGRAÇÃO COM GOOGLE GEMINI API (Server-Side)
+// 7. INTEGRAÇÃO COM GOOGLE GEMINI API (Server-Side)
 // ==========================================
-async function chamarGemini(prompt, elementId) {
+async function chamarGemini(prompt, elementId, titleText = 'Dica do Oráculo') {
     const box = document.getElementById('ai-feedback-box');
+    const titleEl = document.getElementById('ai-feedback-title');
     const textBox = document.getElementById(elementId);
 
     clearInterval(typingInterval);
+    if (titleEl) titleEl.textContent = titleText;
     box.classList.remove('hidden');
-    textBox.innerText = 'Conectando ao núcleo neural do Gemini...';
+    textBox.innerText = 'Consultando o Oráculo...';
 
     try {
         const apiUrl = resolveGeminiApiUrl(window.location.hostname);
@@ -885,20 +1454,20 @@ async function chamarGemini(prompt, elementId) {
                 textBox.innerText += textoIA.charAt(i);
                 i++;
                 if (i >= textoIA.length) clearInterval(typingInterval);
-            }, 30);
+            }, 18);
         } else {
-            textBox.innerText = '⚠️ O Oráculo não conseguiu gerar uma resposta clara.';
+            textBox.innerText = 'O Oráculo não conseguiu gerar uma resposta clara.';
         }
     } catch (error) {
         console.error('ERRO DETALHADO DA API:', error);
-        textBox.innerText = `⚠️ ${error.message || 'Falha de Conexão com a IA.'}`;
+        textBox.innerText = `${error.message || 'Falha de conexão com a IA.'}`;
     }
 }
 
 function usarOraculo() {
     if (activeGame.revealed || !activeGame.currentQuestion) return;
 
-    clearInterval(timerInterval);
+    stopTimer();
     soundMagic();
 
     const team = gameData.teams[activeGame.currentTeamIdx];
@@ -907,15 +1476,16 @@ function usarOraculo() {
     }
     saveToStorage();
     renderScoreboard();
+    renderTeamsList();
 
     const prompt = buildOraclePrompt(activeGame.currentQuestion);
-    chamarGemini(prompt, 'ai-feedback-text');
+    chamarGemini(prompt, 'ai-feedback-text', 'Dica do Oráculo');
 }
 
 function explicarErroComIA(letraErrada) {
     if (!activeGame.currentQuestion) return;
     const prompt = buildErrorExplanationPrompt(activeGame.currentQuestion, letraErrada);
-    chamarGemini(prompt, 'ai-feedback-text');
+    chamarGemini(prompt, 'ai-feedback-text', 'Explicação da IA');
 }
 
 Object.assign(window, {
@@ -926,18 +1496,34 @@ Object.assign(window, {
     selectCollection,
     selectCollectionByIndex,
     deleteCollectionByIndex,
+    toggleQuestionComposer,
     addQuestion,
     deleteQuestion,
     updateManualScore,
+    chooseSetupCollection,
+    chooseSetupTeam,
+    handleSetupSelectSync,
+    updateSetupPreview,
     startGame,
+    replayCurrentCollection,
     encerrarPartida,
     drawQuestion,
     startCountdown,
+    toggleCountdown,
     verificarResposta,
     usarOraculo,
     handleAdminLogin,
     handleAdminLogout,
     refreshGlobalBank,
+    openSettings,
+    closeSettings,
+    setTheme,
+    setSoundEnabled,
+    setRoundDuration,
+    setTextScale,
+    promptResetScores,
+    cancelResetScores,
+    confirmResetScores,
 });
 
 if (document.readyState === 'loading') {
