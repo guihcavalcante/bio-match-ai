@@ -1,0 +1,145 @@
+{
+  "entities": {
+    "PortalCollection": {
+      "title": "PortalCollection",
+      "description": "Global question collection published by a portal administrator for all visitors.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Display name of the biology question collection.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "visibility": {
+          "type": "string",
+          "description": "Public visibility marker used to enforce list query access.",
+          "enum": ["public"]
+        },
+        "createdBy": {
+          "type": "string",
+          "description": "UID of the administrator who created the collection.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the collection was created."
+        }
+      },
+      "required": ["name", "visibility", "createdBy", "createdAt"]
+    },
+    "PortalQuestion": {
+      "title": "PortalQuestion",
+      "description": "Multiple-choice biology question published globally inside a PortalCollection.",
+      "type": "object",
+      "properties": {
+        "collectionId": {
+          "type": "string",
+          "description": "Parent PortalCollection document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "text": {
+          "type": "string",
+          "description": "Question statement text.",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "optionA": {
+          "type": "string",
+          "description": "Answer option A.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "optionB": {
+          "type": "string",
+          "description": "Answer option B.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "optionC": {
+          "type": "string",
+          "description": "Answer option C.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "correct": {
+          "type": "string",
+          "description": "Correct answer letter.",
+          "enum": ["A", "B", "C"]
+        },
+        "visibility": {
+          "type": "string",
+          "description": "Public visibility marker used to enforce list query access.",
+          "enum": ["public"]
+        },
+        "createdBy": {
+          "type": "string",
+          "description": "UID of the administrator who created the question.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the question was created."
+        }
+      },
+      "required": [
+        "collectionId",
+        "text",
+        "optionA",
+        "optionB",
+        "optionC",
+        "correct",
+        "visibility",
+        "createdBy",
+        "createdAt"
+      ]
+    },
+    "AdminRole": {
+      "title": "AdminRole",
+      "description": "Trusted administrator role document keyed by Firebase Auth UID (no PII).",
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string",
+          "description": "Administrator role identifier.",
+          "enum": ["admin"]
+        },
+        "createdBy": {
+          "type": "string",
+          "description": "UID of the bootstrap admin who granted this role.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the role was granted."
+        }
+      },
+      "required": ["role", "createdBy", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/portalCollections/{collectionId}": {
+      "schema": { "$ref": "#/entities/PortalCollection" },
+      "description": "Global question collections published by portal admins and readable by all visitors."
+    },
+    "/portalCollections/{collectionId}/questions/{questionId}": {
+      "schema": { "$ref": "#/entities/PortalQuestion" },
+      "description": "Global biology questions belonging to a PortalCollection."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminRole" },
+      "description": "Portal administrator role allowlist keyed by Auth UID."
+    }
+  }
+}

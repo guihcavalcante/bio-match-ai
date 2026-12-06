@@ -107,7 +107,9 @@ const staticFiles = new Map([
     ['/index.html', 'index.html'],
     ['/script.js', 'script.js'],
     ['/style.css', 'style.css'],
+    ['/firebase-applet-config.json', 'firebase-applet-config.json'],
     ['/lib/game-logic.js', path.join('lib', 'game-logic.js')],
+    ['/lib/firebase-client.js', path.join('lib', 'firebase-client.js')],
 ]);
 
 for (const [route, relativePath] of staticFiles.entries()) {

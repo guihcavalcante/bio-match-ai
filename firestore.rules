@@ -1,0 +1,180 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ===============================================================
+    // Global Safety Net (Default Deny)
+    // ===============================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerifiedEmail() && request.auth.token.email == 'guiexeyt@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || (
+        isVerifiedEmail() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'admin'
+      );
+    }
+
+    function isValidAdminDoc(data) {
+      return data.keys().hasAll(['role', 'createdBy', 'createdAt']) &&
+        data.keys().hasOnly(['role', 'createdBy', 'createdAt']) &&
+        data.role == 'admin' &&
+        isValidId(data.createdBy) &&
+        data.createdBy == request.auth.uid &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidPortalCollection(data) {
+      return data.keys().hasAll(['name', 'visibility', 'createdBy', 'createdAt']) &&
+        data.keys().hasOnly(['name', 'visibility', 'createdBy', 'createdAt']) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.visibility == 'public' &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidPortalQuestion(data, parentCollectionId) {
+      return data.keys().hasAll([
+          'collectionId',
+          'text',
+          'optionA',
+          'optionB',
+          'optionC',
+          'correct',
+          'visibility',
+          'createdBy',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'collectionId',
+          'text',
+          'optionA',
+          'optionB',
+          'optionC',
+          'correct',
+          'visibility',
+          'createdBy',
+          'createdAt'
+        ]) &&
+        isValidId(data.collectionId) &&
+        data.collectionId == parentCollectionId &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 500 &&
+        data.optionA is string && data.optionA.size() >= 1 && data.optionA.size() <= 200 &&
+        data.optionB is string && data.optionB.size() >= 1 && data.optionB.size() <= 200 &&
+        data.optionC is string && data.optionC.size() >= 1 && data.optionC.size() <= 200 &&
+        data.correct in ['A', 'B', 'C'] &&
+        data.visibility == 'public' &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp;
+    }
+
+    // ===============================================================
+    // Admins Allowlist Collection
+    // ===============================================================
+    match /admins/{adminId} {
+      allow get: if isVerifiedEmail() && isValidId(adminId) && (
+        request.auth.uid == adminId || isBootstrapAdmin()
+      );
+      allow list: if isBootstrapAdmin() && existing().role == 'admin';
+      allow create: if isBootstrapAdmin() &&
+        isValidId(adminId) &&
+        isValidAdminDoc(incoming()) &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isBootstrapAdmin() && isValidId(adminId);
+    }
+
+    // ===============================================================
+    // Global Portal Collections & Questions
+    // ===============================================================
+    match /portalCollections/{collectionId} {
+      allow get: if isValidId(collectionId) && existing().visibility == 'public';
+      allow list: if existing().visibility == 'public';
+
+      allow create: if isVerifiedEmail() &&
+        isValidId(collectionId) &&
+        isValidPortalCollection(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        isAdmin();
+
+      allow update: if isVerifiedEmail() &&
+        isValidId(collectionId) &&
+        isValidPortalCollection(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name']) &&
+        isAdmin();
+
+      allow delete: if isVerifiedEmail() &&
+        isValidId(collectionId) &&
+        isAdmin();
+
+      match /questions/{questionId} {
+        allow get: if isValidId(collectionId) &&
+          isValidId(questionId) &&
+          existing().visibility == 'public' &&
+          get(/databases/$(database)/documents/portalCollections/$(collectionId)).data.visibility == 'public';
+
+        allow list: if existing().visibility == 'public' &&
+          get(/databases/$(database)/documents/portalCollections/$(collectionId)).data.visibility == 'public';
+
+        allow create: if isVerifiedEmail() &&
+          isValidId(collectionId) &&
+          isValidId(questionId) &&
+          isValidPortalQuestion(incoming(), collectionId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          isAdmin() &&
+          exists(/databases/$(database)/documents/portalCollections/$(collectionId)) &&
+          get(/databases/$(database)/documents/portalCollections/$(collectionId)).data.visibility == 'public';
+
+        allow update: if isVerifiedEmail() &&
+          isValidId(collectionId) &&
+          isValidId(questionId) &&
+          isValidPortalQuestion(incoming(), collectionId) &&
+          incoming().collectionId == existing().collectionId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['text', 'optionA', 'optionB', 'optionC', 'correct']) &&
+          isAdmin() &&
+          get(/databases/$(database)/documents/portalCollections/$(collectionId)).data.visibility == 'public';
+
+        allow delete: if isVerifiedEmail() &&
+          isValidId(collectionId) &&
+          isValidId(questionId) &&
+          isAdmin() &&
+          exists(/databases/$(database)/documents/portalCollections/$(collectionId));
+      }
+    }
+  }
+}

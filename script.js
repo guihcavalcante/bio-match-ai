@@ -8,7 +8,21 @@ import {
     buildOraclePrompt,
     buildErrorExplanationPrompt,
     resolveGeminiApiUrl,
+    validateCollectionName,
+    validateQuestionInput,
+    mergePortalAndLocalCollections,
 } from './lib/game-logic.js';
+import {
+    initFirebase,
+    signInAdminWithGoogle,
+    signOutAdmin,
+    checkIsPortalAdmin,
+    fetchGlobalPortalCollections,
+    createGlobalPortalCollection,
+    deleteGlobalPortalCollection,
+    addGlobalPortalQuestion,
+    deleteGlobalPortalQuestion,
+} from './lib/firebase-client.js';
 
 // ==========================================
 // 1. GERADOR DE ÁUDIO SINTÉTICO (Sem MP3)
@@ -42,15 +56,22 @@ function soundError() { initAudio(); playTone(150, 'sawtooth', 0.4, 0.2); }
 function soundMagic() { initAudio(); playTone(880, 'sine', 0.5, 0.1); setTimeout(() => playTone(1760, 'sine', 0.5, 0.1), 150); }
 
 // ==========================================
-// 2. SISTEMA CENTRAL E BANCO DE DADOS
+// 2. SISTEMA CENTRAL, BANCO LOCAL E PORTAL GLOBAL
 // ==========================================
 let gameData = { teams: [], collections: {}, selectedCollectionKey: null };
+let portalState = {
+    firebaseReady: false,
+    user: null,
+    isAdmin: false,
+    globalCollections: [],
+    loadingGlobal: false,
+};
 let activeGame = { isRunning: false, remainingQuestions: [], currentQuestion: null, revealed: false, currentTeamIdx: -1 };
 let timerInterval = null;
 let typingInterval = null;
 let timeLeft = 30;
 
-// Dados de Exemplo Base
+// Dados de Exemplo Base (Locais)
 const defaultCollections = {
     'Pteridófitas (Nova Unidade)': [
         { text: 'Qual é a fase dominante no ciclo de vida das Pteridófitas?', options: { A: 'Gametófito (haploide)', B: 'Esporófito (diploide)', C: 'Prótalo' }, correct: 'B' },
@@ -70,7 +91,15 @@ function createDefaultData() {
     };
 }
 
-function initApp() {
+function getMergedCollections() {
+    return mergePortalAndLocalCollections(portalState.globalCollections, gameData.collections);
+}
+
+function findMergedCollection(key) {
+    return getMergedCollections().find((col) => col.key === key) || null;
+}
+
+async function initApp() {
     try {
         const stored = localStorage.getItem('biomatch_v4');
         if (stored) {
@@ -92,17 +121,140 @@ function initApp() {
 
     const params = new URLSearchParams(window.location.search);
     if (params.get('autostart') === '1') {
-        const firstCollection = Object.keys(gameData.collections)[0];
-        if (firstCollection && gameData.teams.length > 0) {
-            document.getElementById('game-collection-select').value = firstCollection;
+        const merged = getMergedCollections();
+        if (merged.length > 0 && gameData.teams.length > 0) {
+            document.getElementById('game-collection-select').value = merged[0].key;
             document.getElementById('game-active-team').value = '0';
             startGame();
         }
+    }
+
+    // Inicializa Firebase (Auth + Firestore) em segundo plano para carregar banco global
+    const fb = await initFirebase(handleAuthStateChanged);
+    portalState.firebaseReady = fb.ready;
+    if (fb.ready) {
+        await refreshGlobalBank(true);
+    }
+    renderAdminUI();
+}
+
+async function handleAuthStateChanged(user) {
+    portalState.user = user;
+    if (!user) {
+        portalState.isAdmin = false;
+        renderAdminUI();
+        updateUI();
+        return;
+    }
+
+    try {
+        portalState.isAdmin = await checkIsPortalAdmin(user);
+    } catch (error) {
+        console.error('Erro ao verificar permissão de admin:', error);
+        portalState.isAdmin = false;
+    }
+
+    if (!portalState.isAdmin) {
+        showBanner(
+            'admin-feedback',
+            '⚠️ Esta conta não tem permissão de Administrador do Portal. Você continua podendo adicionar coleções e perguntas normalmente, salvas apenas no seu computador.',
+            'warning',
+        );
+    } else {
+        showBanner(
+            'admin-feedback',
+            '✅ Acesso de Administrador confirmado! As coleções e perguntas que você adicionar serão publicadas para todos os visitantes.',
+            'success',
+        );
+    }
+
+    renderAdminUI();
+    updateUI();
+}
+
+async function handleAdminLogin() {
+    if (!portalState.firebaseReady) {
+        showBanner('admin-feedback', '⚠️ Serviço de autenticação indisponível no momento.', 'error');
+        return;
+    }
+    const btn = document.getElementById('btn-admin-login');
+    if (btn) btn.disabled = true;
+    showBanner('admin-feedback', 'Abrindo login Google...', 'info');
+
+    try {
+        await signInAdminWithGoogle();
+    } catch (error) {
+        const code = error?.code || '';
+        if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+            showBanner('admin-feedback', 'Login cancelado. Você continua no Modo Local.', 'warning');
+        } else if (code === 'auth/unauthorized-domain') {
+            showBanner(
+                'admin-feedback',
+                '⚠️ Este domínio ainda não está autorizado no Firebase Auth. Adicione-o em Firebase Console > Authentication > Authorized domains.',
+                'error',
+            );
+        } else {
+            showBanner('admin-feedback', `⚠️ Não foi possível entrar: ${error?.message || 'erro desconhecido'}`, 'error');
+        }
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function handleAdminLogout() {
+    try {
+        await signOutAdmin();
+        showBanner('admin-feedback', 'Você saiu do Modo Administrador. Novas alterações serão salvas localmente neste computador.', 'info');
+    } catch (error) {
+        showBanner('admin-feedback', `⚠️ Erro ao sair: ${error?.message || 'tente novamente'}`, 'error');
+    }
+}
+
+async function refreshGlobalBank(silent = false) {
+    if (!portalState.firebaseReady) return;
+    portalState.loadingGlobal = true;
+    if (!silent) {
+        showBanner('admin-feedback', 'Sincronizando banco global do portal...', 'info');
+    }
+
+    try {
+        portalState.globalCollections = await fetchGlobalPortalCollections();
+        if (!silent) {
+            showBanner('admin-feedback', '✅ Banco global atualizado com sucesso!', 'success');
+        }
+    } catch (error) {
+        console.error('Erro ao carregar banco global:', error);
+        if (!silent) {
+            showBanner('admin-feedback', '⚠️ Não foi possível carregar as perguntas globais agora. O modo local continua funcionando.', 'warning');
+        }
+    } finally {
+        portalState.loadingGlobal = false;
+        renderAdminUI();
+        updateUI();
     }
 }
 
 function saveToStorage() {
     localStorage.setItem('biomatch_v4', JSON.stringify(gameData));
+}
+
+function showBanner(elementId, message, variant = 'info') {
+    const el = document.getElementById(elementId);
+    if (!el) return;
+    if (!message) {
+        el.textContent = '';
+        el.classList.add('hidden');
+        return;
+    }
+
+    const styles = {
+        success: 'text-emerald-300 bg-emerald-950/60 border-emerald-700/60',
+        warning: 'text-amber-300 bg-amber-950/60 border-amber-700/60',
+        error: 'text-red-300 bg-red-950/60 border-red-700/60',
+        info: 'text-purple-200 bg-purple-950/50 border-purple-700/50',
+    };
+    el.className = `text-sm rounded-xl px-4 py-2.5 border ${styles[variant] || styles.info}`;
+    el.textContent = message;
 }
 
 function showSetupError(message) {
@@ -136,10 +288,67 @@ function switchTab(tabId) {
 // 3. ATUALIZAÇÕES DE INTERFACE (UI)
 // ==========================================
 function updateUI() {
+    renderAdminUI();
     renderTeamsList();
     renderCollectionsList();
+    renderQuestionsPool();
     renderGameSelects();
     renderScoreboard();
+}
+
+function renderAdminUI() {
+    const roleBadge = document.getElementById('admin-role-badge');
+    const userInfo = document.getElementById('admin-user-info');
+    const userEmail = document.getElementById('admin-user-email');
+    const loginBtn = document.getElementById('btn-admin-login');
+    const storageBanner = document.getElementById('storage-mode-banner');
+    const storageText = document.getElementById('storage-mode-text');
+    const saveQuestionBtn = document.getElementById('btn-save-question');
+
+    const totalGlobalCols = portalState.globalCollections.length;
+    const totalGlobalQs = portalState.globalCollections.reduce((acc, col) => acc + (col.questions?.length || 0), 0);
+
+    const colsCountEl = document.getElementById('admin-global-collections-count');
+    const qsCountEl = document.getElementById('admin-global-questions-count');
+    if (colsCountEl) colsCountEl.textContent = String(totalGlobalCols);
+    if (qsCountEl) qsCountEl.textContent = String(totalGlobalQs);
+
+    if (portalState.user) {
+        userInfo?.classList.remove('hidden');
+        if (userEmail) userEmail.textContent = portalState.user.email || portalState.user.displayName || portalState.user.uid;
+        loginBtn?.classList.add('hidden');
+    } else {
+        userInfo?.classList.add('hidden');
+        loginBtn?.classList.remove('hidden');
+    }
+
+    if (portalState.isAdmin) {
+        if (roleBadge) {
+            roleBadge.textContent = '🌐 Admin do Portal (Global)';
+            roleBadge.className = 'text-xs font-bold px-3 py-1 rounded-lg bg-emerald-950 text-emerald-300 border border-emerald-600/60 w-fit';
+        }
+        if (storageBanner) {
+            storageBanner.className = 'bg-emerald-950/40 border border-emerald-700/60 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-sm';
+        }
+        if (storageText) {
+            storageText.textContent = '🌐 Modo Administrador ativo: novas coleções e perguntas serão publicadas para TODOS os visitantes do portal.';
+            storageText.className = 'text-emerald-200 font-medium';
+        }
+        if (saveQuestionBtn) saveQuestionBtn.textContent = '🌐 Publicar Pergunta (Global)';
+    } else {
+        if (roleBadge) {
+            roleBadge.textContent = portalState.user ? '💻 Sem Permissão Admin (Local)' : '💻 Modo Local';
+            roleBadge.className = 'text-xs font-bold px-3 py-1 rounded-lg bg-gray-800 text-gray-300 border border-gray-700 w-fit';
+        }
+        if (storageBanner) {
+            storageBanner.className = 'bg-gray-900 border border-gray-700 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-sm';
+        }
+        if (storageText) {
+            storageText.textContent = '💻 Modo Local: novas coleções e perguntas ficam salvas apenas neste computador.';
+            storageText.className = 'text-gray-300';
+        }
+        if (saveQuestionBtn) saveQuestionBtn.textContent = '💻 Salvar Pergunta (Local)';
+    }
 }
 
 function renderTeamsList() {
@@ -169,97 +378,269 @@ function removeTeam(idx) {
 }
 
 function renderCollectionsList() {
-    const keys = Object.keys(gameData.collections);
-    document.getElementById('collections-list').innerHTML = keys
-        .map(
-            (key, idx) =>
-                `<div class="p-2 rounded bg-gray-800 hover:bg-gray-700 flex justify-between items-center text-sm mt-2 transition-colors"><button type="button" onclick="selectCollectionByIndex(${idx})" class="flex-1 text-left cursor-pointer">${escapeHtml(key)}</button><button type="button" onclick="deleteCollectionByIndex(${idx}, event)" aria-label="Excluir coleção ${escapeHtml(key)}" class="text-red-400 hover:text-red-300 ml-2">🗑️</button></div>`,
-        )
+    const merged = getMergedCollections();
+    const listEl = document.getElementById('collections-list');
+    if (merged.length === 0) {
+        listEl.innerHTML = `<p class="text-xs text-gray-500 py-2">Nenhuma coleção cadastrada ainda.</p>`;
+        return;
+    }
+
+    listEl.innerHTML = merged
+        .map((col, idx) => {
+            const isSelected = gameData.selectedCollectionKey === col.key;
+            const badge =
+                col.scope === 'global'
+                    ? `<span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-700/60">🌐 Portal</span>`
+                    : `<span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-gray-900 text-gray-300 border border-gray-700">💻 Local</span>`;
+            const canDelete = col.scope === 'local' || portalState.isAdmin;
+            const deleteBtn = canDelete
+                ? `<button type="button" onclick="deleteCollectionByIndex(${idx}, event)" aria-label="Excluir coleção ${escapeHtml(col.name)}" class="text-red-400 hover:text-red-300 ml-2">🗑️</button>`
+                : '';
+
+            return `<div class="p-2 rounded ${isSelected ? 'bg-gray-700 border border-emerald-500/60' : 'bg-gray-800 hover:bg-gray-700'} flex justify-between items-center text-sm mt-2 transition-colors">
+                <button type="button" onclick="selectCollectionByIndex(${idx})" class="flex-1 text-left cursor-pointer flex items-center gap-2 min-w-0">
+                    <span class="truncate">${escapeHtml(col.name)}</span>
+                    ${badge}
+                    <span class="text-xs text-gray-400">(${col.questions.length})</span>
+                </button>
+                ${deleteBtn}
+            </div>`;
+        })
         .join('');
 }
 
-function addCollection(e) {
+async function addCollection(e) {
     e.preventDefault();
     const input = document.getElementById('collection-name-input');
-    const name = input.value.trim();
-    if (!name) return;
+    const validation = validateCollectionName(input.value);
+    if (!validation.valid) {
+        showBanner('question-bank-feedback', `⚠️ ${validation.error}`, 'warning');
+        return;
+    }
+
+    const name = validation.name;
+
+    if (portalState.isAdmin && portalState.firebaseReady) {
+        try {
+            const existingGlobal = portalState.globalCollections.find((c) => c.name === name);
+            if (!existingGlobal) {
+                const created = await createGlobalPortalCollection(name);
+                portalState.globalCollections.push(created);
+            }
+            input.value = '';
+            showBanner('question-bank-feedback', `🌐 Coleção "${name}" publicada para todos os visitantes do portal!`, 'success');
+            updateUI();
+            selectCollection(name);
+        } catch (error) {
+            console.error('Erro ao criar coleção global:', error);
+            showBanner('question-bank-feedback', '⚠️ Falha ao publicar coleção global no servidor.', 'error');
+        }
+        return;
+    }
+
+    // Modo Local (sem login admin)
     if (!gameData.collections[name]) {
         gameData.collections[name] = [];
     }
     input.value = '';
     saveToStorage();
+    showBanner('question-bank-feedback', `💻 Coleção "${name}" salva localmente neste computador.`, 'info');
     updateUI();
     selectCollection(name);
 }
 
 function selectCollectionByIndex(idx) {
-    const key = Object.keys(gameData.collections)[idx];
-    if (key !== undefined) selectCollection(key);
+    const col = getMergedCollections()[idx];
+    if (col) selectCollection(col.key);
 }
 
-function deleteCollectionByIndex(idx, ev) {
-    const key = Object.keys(gameData.collections)[idx];
-    if (key !== undefined) deleteCollection(key, ev);
-}
-
-function deleteCollection(key, ev) {
+async function deleteCollectionByIndex(idx, ev) {
     if (ev) ev.stopPropagation();
-    delete gameData.collections[key];
-    saveToStorage();
+    const col = getMergedCollections()[idx];
+    if (!col) return;
+
+    if (col.scope === 'global') {
+        if (!portalState.isAdmin) {
+            showBanner('question-bank-feedback', '⚠️ Apenas o administrador pode excluir coleções globais do portal.', 'warning');
+            return;
+        }
+        try {
+            await deleteGlobalPortalCollection(col.globalId);
+            portalState.globalCollections = portalState.globalCollections.filter((c) => c.id !== col.globalId);
+            if (gameData.collections[col.name]) {
+                delete gameData.collections[col.name];
+                saveToStorage();
+            }
+            showBanner('question-bank-feedback', `🌐 Coleção global "${col.name}" removida do portal.`, 'info');
+        } catch (error) {
+            console.error('Erro ao excluir coleção global:', error);
+            showBanner('question-bank-feedback', '⚠️ Não foi possível excluir a coleção global.', 'error');
+            return;
+        }
+    } else {
+        delete gameData.collections[col.name];
+        saveToStorage();
+        showBanner('question-bank-feedback', `💻 Coleção local "${col.name}" removida deste computador.`, 'info');
+    }
+
+    if (gameData.selectedCollectionKey === col.key) {
+        selectCollection(null);
+    }
     updateUI();
-    selectCollection(null);
 }
 
 function selectCollection(key) {
     gameData.selectedCollectionKey = key;
-    document.getElementById('selected-collection-title').innerText = key || 'Nenhuma';
-    if (key && gameData.collections[key]) {
+    const col = key ? findMergedCollection(key) : null;
+    document.getElementById('selected-collection-title').innerText = col ? col.name : 'Nenhuma';
+    if (col) {
         document.getElementById('form-add-question').classList.remove('hidden');
         renderQuestionsPool();
     } else {
         document.getElementById('form-add-question').classList.add('hidden');
         document.getElementById('questions-pool-list').innerHTML = '';
     }
+    renderCollectionsList();
 }
 
 function renderQuestionsPool() {
-    if (!gameData.selectedCollectionKey || !gameData.collections[gameData.selectedCollectionKey]) return;
-    document.getElementById('questions-pool-list').innerHTML = gameData.collections[gameData.selectedCollectionKey]
-        .map(
-            (q, i) =>
-                `<div class="bg-gray-800 p-3 text-xs flex justify-between mt-1 rounded border border-gray-700"><span>${escapeHtml(q.text)}</span><button type="button" onclick="deleteQuestion(${i})" aria-label="Excluir questão ${i + 1}" class="text-red-400 font-bold ml-4 hover:text-red-300">X</button></div>`,
-        )
+    const poolEl = document.getElementById('questions-pool-list');
+    if (!gameData.selectedCollectionKey) {
+        poolEl.innerHTML = '';
+        return;
+    }
+    const col = findMergedCollection(gameData.selectedCollectionKey);
+    if (!col) {
+        document.getElementById('selected-collection-title').innerText = 'Nenhuma';
+        document.getElementById('form-add-question').classList.add('hidden');
+        poolEl.innerHTML = '';
+        return;
+    }
+
+    if (col.questions.length === 0) {
+        poolEl.innerHTML = `<p class="text-xs text-gray-500 py-2">Nenhuma pergunta nesta coleção ainda.</p>`;
+        return;
+    }
+
+    poolEl.innerHTML = col.questions
+        .map((q, i) => {
+            const badge =
+                q.scope === 'global'
+                    ? `<span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-700/60 shrink-0">🌐 Portal</span>`
+                    : `<span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-gray-900 text-gray-300 border border-gray-700 shrink-0">💻 Local</span>`;
+            const canDelete = q.scope === 'local' || portalState.isAdmin;
+            const deleteBtn = canDelete
+                ? `<button type="button" onclick="deleteQuestion(${i})" aria-label="Excluir questão ${i + 1}" class="text-red-400 font-bold ml-3 hover:text-red-300 shrink-0">X</button>`
+                : '';
+
+            return `<div class="bg-gray-800 p-3 text-xs flex justify-between items-center gap-2 mt-1 rounded border border-gray-700">
+                <div class="flex items-center gap-2 min-w-0">
+                    ${badge}
+                    <span class="break-words">${escapeHtml(q.text)}</span>
+                </div>
+                ${deleteBtn}
+            </div>`;
+        })
         .join('');
 }
 
-function addQuestion(e) {
+async function addQuestion(e) {
     e.preventDefault();
     if (!gameData.selectedCollectionKey) return;
-    const text = document.getElementById('q-text').value.trim();
-    const optA = document.getElementById('q-optA').value.trim();
-    const optB = document.getElementById('q-optB').value.trim();
-    const optC = document.getElementById('q-optC').value.trim();
-    const correct = document.getElementById('q-correct').value;
-    if (!text || !optA || !optB || !optC) return;
 
-    gameData.collections[gameData.selectedCollectionKey].push({
-        text,
-        options: { A: optA, B: optB, C: optC },
-        correct,
+    const col = findMergedCollection(gameData.selectedCollectionKey);
+    if (!col) return;
+
+    const validation = validateQuestionInput({
+        text: document.getElementById('q-text').value,
+        optA: document.getElementById('q-optA').value,
+        optB: document.getElementById('q-optB').value,
+        optC: document.getElementById('q-optC').value,
+        correct: document.getElementById('q-correct').value,
     });
+
+    if (!validation.valid) {
+        showBanner('question-bank-feedback', `⚠️ ${validation.error}`, 'warning');
+        return;
+    }
+
+    const qData = validation.question;
+
+    if (portalState.isAdmin && portalState.firebaseReady) {
+        try {
+            let targetGlobalId = col.globalId;
+            if (!targetGlobalId) {
+                // Admin adicionando pergunta em coleção que só existia localmente -> promove coleção para global
+                const createdCol = await createGlobalPortalCollection(col.name);
+                portalState.globalCollections.push(createdCol);
+                targetGlobalId = createdCol.id;
+            }
+            const createdQ = await addGlobalPortalQuestion(targetGlobalId, qData);
+            const targetCol = portalState.globalCollections.find((c) => c.id === targetGlobalId);
+            if (targetCol) {
+                targetCol.questions.push(createdQ);
+            }
+            clearQuestionForm();
+            showBanner('question-bank-feedback', '🌐 Pergunta publicada no portal! Todos os visitantes já podem jogar com ela.', 'success');
+            updateUI();
+        } catch (error) {
+            console.error('Erro ao publicar pergunta global:', error);
+            showBanner('question-bank-feedback', '⚠️ Não foi possível publicar a pergunta global.', 'error');
+        }
+        return;
+    }
+
+    // Modo Local (sem login admin)
+    if (!Array.isArray(gameData.collections[col.name])) {
+        gameData.collections[col.name] = [];
+    }
+    gameData.collections[col.name].push(qData);
+    clearQuestionForm();
+    saveToStorage();
+    showBanner('question-bank-feedback', '💻 Pergunta salva localmente apenas neste computador.', 'info');
+    updateUI();
+}
+
+function clearQuestionForm() {
     document.getElementById('q-text').value = '';
     document.getElementById('q-optA').value = '';
     document.getElementById('q-optB').value = '';
     document.getElementById('q-optC').value = '';
-    saveToStorage();
-    renderQuestionsPool();
 }
 
-function deleteQuestion(idx) {
+async function deleteQuestion(idx) {
     if (!gameData.selectedCollectionKey) return;
-    gameData.collections[gameData.selectedCollectionKey].splice(idx, 1);
-    saveToStorage();
-    renderQuestionsPool();
+    const col = findMergedCollection(gameData.selectedCollectionKey);
+    if (!col || !col.questions[idx]) return;
+
+    const target = col.questions[idx];
+    if (target.scope === 'global') {
+        if (!portalState.isAdmin) {
+            showBanner('question-bank-feedback', '⚠️ Apenas o administrador pode excluir perguntas globais.', 'warning');
+            return;
+        }
+        try {
+            await deleteGlobalPortalQuestion(target.globalCollectionId, target.id);
+            const globalCol = portalState.globalCollections.find((c) => c.id === target.globalCollectionId);
+            if (globalCol) {
+                globalCol.questions = globalCol.questions.filter((q) => q.id !== target.id);
+            }
+            showBanner('question-bank-feedback', '🌐 Pergunta global removida do portal.', 'info');
+            updateUI();
+        } catch (error) {
+            console.error('Erro ao excluir pergunta global:', error);
+            showBanner('question-bank-feedback', '⚠️ Não foi possível excluir a pergunta global.', 'error');
+        }
+        return;
+    }
+
+    const localArr = gameData.collections[target.localCollectionName];
+    if (Array.isArray(localArr)) {
+        localArr.splice(target.localIndex, 1);
+        saveToStorage();
+        showBanner('question-bank-feedback', '💻 Pergunta local removida deste computador.', 'info');
+        updateUI();
+    }
 }
 
 function renderGameSelects() {
@@ -268,17 +649,22 @@ function renderGameSelects() {
     const prevCol = colSelect.value;
     const prevTeam = teamSelect.value;
 
+    const merged = getMergedCollections();
+
     colSelect.innerHTML =
         `<option value="">Selecione o Banco de Dados...</option>` +
-        Object.keys(gameData.collections)
-            .map((k) => `<option value="${escapeHtml(k)}">${escapeHtml(k)}</option>`)
+        merged
+            .map((c) => {
+                const icon = c.scope === 'global' ? '🌐' : '💻';
+                return `<option value="${escapeHtml(c.key)}">${icon} ${escapeHtml(c.name)} (${c.questions.length})</option>`;
+            })
             .join('');
 
     teamSelect.innerHTML =
         `<option value="">Selecione a Primeira Equipe...</option>` +
         gameData.teams.map((t, idx) => `<option value="${idx}">${escapeHtml(t.name)}</option>`).join('');
 
-    if (prevCol && gameData.collections[prevCol]) colSelect.value = prevCol;
+    if (prevCol && merged.some((c) => c.key === prevCol)) colSelect.value = prevCol;
     if (prevTeam !== '' && gameData.teams[Number(prevTeam)]) teamSelect.value = prevTeam;
 }
 
@@ -320,7 +706,8 @@ function startGame() {
         return;
     }
 
-    const questions = gameData.collections[key] || [];
+    const col = findMergedCollection(key);
+    const questions = col ? col.questions : [];
     if (questions.length === 0) {
         showSetupError('A coleção selecionada não possui perguntas. Adicione questões no Banco de Dados.');
         return;
@@ -536,7 +923,6 @@ Object.assign(window, {
     addTeam,
     removeTeam,
     addCollection,
-    deleteCollection,
     selectCollection,
     selectCollectionByIndex,
     deleteCollectionByIndex,
@@ -549,6 +935,9 @@ Object.assign(window, {
     startCountdown,
     verificarResposta,
     usarOraculo,
+    handleAdminLogin,
+    handleAdminLogout,
+    refreshGlobalBank,
 });
 
 if (document.readyState === 'loading') {
