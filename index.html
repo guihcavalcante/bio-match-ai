@@ -4,6 +4,9 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Bio-Match: IA Edition</title>
+    <meta name="description" content="Aplicação web interativa e gamificada de revisão de Biologia com placar de equipes, temporizador e Oráculo alimentado por IA.">
+    <meta property="og:title" content="Bio-Match: IA Edition">
+    <meta property="og:description" content="Aplicação web interativa e gamificada de revisão de Biologia com placar de equipes, temporizador e Oráculo alimentado por IA.">
     <!-- Tailwind CSS (Framework) -->
     <script src="https://cdn.tailwindcss.com"></script>
     <!-- Arquivo de Estilos (Seu CSS) -->
@@ -16,10 +19,9 @@
         <div class="max-w-7xl mx-auto flex flex-col md:flex-row justify-between items-center gap-4">
             <h1 class="text-2xl font-black tracking-wider text-emerald-400 glow-green">🧪 BIO-MATCH <span class="text-xs text-emerald-200 align-top">A.I. CORE</span></h1>
             <nav class="flex flex-wrap justify-center gap-2">
-                <button onclick="switchTab('tab-jogo')" class="nav-btn bg-emerald-600 text-white font-semibold px-4 py-2 rounded-lg shadow-md">🎮 Arena</button>
-                <button onclick="switchTab('tab-equipes')" class="nav-btn bg-gray-800 text-gray-300 font-semibold px-4 py-2 rounded-lg">👥 Equipes</button>
-                <button onclick="switchTab('tab-questoes')" class="nav-btn bg-gray-800 text-gray-300 font-semibold px-4 py-2 rounded-lg">📚 Banco de Dados</button>
-                <button onclick="switchTab('tab-config')" class="nav-btn bg-purple-900 text-purple-200 font-semibold px-4 py-2 rounded-lg border border-purple-500/50">⚙️ IA API</button>
+                <button data-tab="tab-jogo" onclick="switchTab('tab-jogo')" class="nav-btn bg-emerald-600 text-white font-semibold px-4 py-2 rounded-lg shadow-md">🎮 Arena</button>
+                <button data-tab="tab-equipes" onclick="switchTab('tab-equipes')" class="nav-btn bg-gray-800 text-gray-300 font-semibold px-4 py-2 rounded-lg">👥 Equipes</button>
+                <button data-tab="tab-questoes" onclick="switchTab('tab-questoes')" class="nav-btn bg-gray-800 text-gray-300 font-semibold px-4 py-2 rounded-lg">📚 Banco de Dados</button>
             </nav>
         </div>
     </header>
@@ -43,10 +45,11 @@
                     <div id="game-setup-screen" class="space-y-6 py-12 text-center max-w-md mx-auto">
                         <div class="text-5xl animate-bounce">🌿</div>
                         <h3 class="text-2xl font-bold">Iniciar Duelo</h3>
-                        <select id="game-collection-select" class="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-3 text-white focus:outline-none focus:border-emerald-500"></select>
-                        <select id="game-active-team" class="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-3 text-white mt-2">
+                        <select id="game-collection-select" aria-label="Selecionar coleção de questões" class="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-3 text-white focus:outline-none focus:border-emerald-500"></select>
+                        <select id="game-active-team" aria-label="Selecionar equipe inicial" class="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-3 text-white mt-2">
                             <option value="">Selecione a Equipe da Vez...</option>
                         </select>
+                        <p id="setup-error" role="alert" class="hidden text-sm text-amber-400 bg-amber-950/60 border border-amber-700/60 rounded-lg px-3 py-2"></p>
                         <button onclick="startGame()" class="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-3 rounded-lg shadow-lg transition-transform hover:scale-105 mt-4">INICIAR RODADA</button>
                     </div>
 
@@ -139,20 +142,9 @@
             </div>
         </section>
 
-        <!-- ABA DE CONFIGURAÇÕES DA IA -->
-        <section id="tab-config" class="tab-content hidden max-w-2xl mx-auto bg-gray-900 border border-purple-900/50 rounded-2xl p-6 shadow-xl">
-            <h2 class="text-xl font-bold text-purple-400 mb-4 flex items-center gap-2">⚙️ Configurações da API Gemini</h2>
-            <p class="text-sm text-gray-400 mb-6">Cole aqui a sua chave de API do Google Gemini para habilitar o Botão Oráculo e o Feedback Automático. A chave fica salva apenas no seu computador.</p>
-            <div class="flex gap-2">
-                <input type="password" id="api-key-input" placeholder="Cole sua chave AIzaSy..." class="flex-1 bg-gray-950 border border-gray-700 rounded-lg px-4 py-2 text-white focus:border-purple-500 focus:outline-none">
-                <button onclick="saveApiKey()" class="bg-purple-600 hover:bg-purple-500 text-white font-bold px-6 py-2 rounded-lg shadow-lg">Salvar Chave</button>
-            </div>
-            <p id="api-status" class="mt-4 text-sm font-mono text-emerald-400 hidden">✅ Chave de API ativada e salva com segurança!</p>
-        </section>
-
     </main>
 
     <!-- Arquivo Lógico (Seu JS) -->
-    <script src="script.js"></script>
+    <script type="module" src="script.js"></script>
 </body>
 </html>

@@ -1,0 +1,8 @@
+{
+  "name": "Bio-Match: IA Edition",
+  "description": "Aplicação web interativa e gamificada de revisão de Biologia com placar de equipes, temporizador e Oráculo alimentado por IA.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
