@@ -10,6 +10,9 @@
     "lint": "node --check server.js && node --check script.js && node --check lib/game-logic.js",
     "test": "node --test lib/game-logic.test.js"
   },
+  "engines": {
+    "node": ">=20"
+  },
   "dependencies": {
     "@google/genai": "^3.7.0",
     "express": "^5.3.0"
