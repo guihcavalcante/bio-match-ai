@@ -382,47 +382,119 @@
                             <p id="selected-collection-scope" class="text-xs text-muted mt-0.5"></p>
                         </div>
 
-                        <button
-                            type="button"
-                            id="btn-toggle-composer"
-                            onclick="toggleQuestionComposer()"
-                            class="hidden btn-primary h-10 px-4 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0"
-                        >
-                            + Nova questão
-                        </button>
+                        <div class="flex flex-wrap items-center gap-2 shrink-0">
+                            <button
+                                type="button"
+                                id="btn-toggle-all-details"
+                                onclick="toggleAllQuestionDetails()"
+                                aria-pressed="false"
+                                class="hidden btn-secondary h-10 px-3.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0"
+                            >
+                                Mostrar respostas
+                            </button>
+                            <button
+                                type="button"
+                                id="btn-toggle-composer"
+                                onclick="toggleQuestionComposer()"
+                                class="hidden btn-primary h-10 px-4 rounded-xl text-xs font-bold whitespace-nowrap shrink-0"
+                            >
+                                + Nova questão
+                            </button>
+                        </div>
                     </div>
 
-                    <!-- Formulário expansível -->
-                    <form id="form-add-question" onsubmit="addQuestion(event)" class="hidden panel-subtle rounded-xl p-5 space-y-4">
-                        <div class="flex items-center justify-between gap-2">
-                            <h3 class="text-sm font-semibold text-primary">Adicionar questão</h3>
-                            <button type="button" onclick="toggleQuestionComposer(false)" class="text-xs text-muted hover:text-primary">
+                    <!-- Formulário expansível (Múltipla escolha dinâmica A-F ou Verdadeiro/Falso) -->
+                    <form id="form-add-question" onsubmit="addQuestion(event)" class="hidden panel-subtle rounded-2xl p-5 space-y-4">
+                        <div class="flex flex-wrap items-center justify-between gap-3">
+                            <h3 class="text-sm font-bold text-primary">Adicionar questão</h3>
+                            <button type="button" onclick="toggleQuestionComposer(false)" class="text-xs font-medium text-muted hover:text-primary">
                                 Fechar
                             </button>
                         </div>
 
+                        <!-- Tipo de Questão -->
+                        <div class="space-y-1.5">
+                            <p class="text-xs font-medium text-secondary">Formato da questão</p>
+                            <div class="seg-group grid grid-cols-2 gap-1 p-1 rounded-xl max-w-sm" role="group" aria-label="Formato da questão">
+                                <button
+                                    type="button"
+                                    data-composer-type="multiple"
+                                    aria-pressed="true"
+                                    onclick="setComposerQuestionType('multiple')"
+                                    class="seg-btn h-9 rounded-lg text-xs font-semibold whitespace-nowrap"
+                                >
+                                    Múltipla escolha
+                                </button>
+                                <button
+                                    type="button"
+                                    data-composer-type="boolean"
+                                    aria-pressed="false"
+                                    onclick="setComposerQuestionType('boolean')"
+                                    class="seg-btn h-9 rounded-lg text-xs font-semibold whitespace-nowrap"
+                                >
+                                    Verdadeiro ou Falso
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- Enunciado -->
                         <div>
-                            <label for="q-text" class="block text-xs font-medium text-secondary mb-1.5">Pergunta</label>
+                            <label for="q-text" id="q-text-label" class="block text-xs font-medium text-secondary mb-1.5">Pergunta</label>
                             <textarea id="q-text" rows="2" maxlength="500" required placeholder="Digite a pergunta..." class="field-input w-full rounded-xl px-3.5 py-2.5 text-sm"></textarea>
                         </div>
 
-                        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
-                            <div>
-                                <label for="q-optA" class="block text-xs font-medium text-secondary mb-1">Alternativa A</label>
-                                <input type="text" id="q-optA" maxlength="200" placeholder="Opção A" required class="field-input w-full h-10 rounded-xl px-3 text-sm">
+                        <!-- Alternativas dinâmicas (Múltipla escolha: 2 a 6 opções) -->
+                        <div id="composer-multiple-section" class="space-y-3">
+                            <div class="flex items-center justify-between gap-2">
+                                <span class="text-xs font-medium text-secondary">Alternativas</span>
+                                <span id="composer-options-count" class="text-xs text-muted">3 de 6 opções</span>
                             </div>
-                            <div>
-                                <label for="q-optB" class="block text-xs font-medium text-secondary mb-1">Alternativa B</label>
-                                <input type="text" id="q-optB" maxlength="200" placeholder="Opção B" required class="field-input w-full h-10 rounded-xl px-3 text-sm">
-                            </div>
-                            <div>
-                                <label for="q-optC" class="block text-xs font-medium text-secondary mb-1">Alternativa C</label>
-                                <input type="text" id="q-optC" maxlength="200" placeholder="Opção C" required class="field-input w-full h-10 rounded-xl px-3 text-sm">
+
+                            <div id="composer-options-list" class="space-y-2"></div>
+
+                            <button
+                                type="button"
+                                id="btn-add-option"
+                                onclick="addComposerOption()"
+                                class="btn-secondary h-9 px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                            >
+                                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+                                    <path d="M12 5v14M5 12h14"/>
+                                </svg>
+                                <span>Adicionar alternativa</span>
+                            </button>
+                        </div>
+
+                        <!-- Gabarito V ou F -->
+                        <div id="composer-boolean-section" class="hidden space-y-2">
+                            <p class="text-xs font-medium text-secondary">Resposta certa</p>
+                            <div class="grid grid-cols-2 gap-2.5 max-w-sm" role="group" aria-label="Resposta certa de Verdadeiro ou Falso">
+                                <button
+                                    type="button"
+                                    data-boolean-correct="V"
+                                    aria-pressed="true"
+                                    onclick="setComposerBooleanAnswer('V')"
+                                    class="pick-card h-11 rounded-xl px-4 text-sm font-semibold inline-flex items-center justify-center gap-2"
+                                >
+                                    <span class="font-heading font-extrabold text-brand">V</span>
+                                    <span>Verdadeiro</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    data-boolean-correct="F"
+                                    aria-pressed="false"
+                                    onclick="setComposerBooleanAnswer('F')"
+                                    class="pick-card h-11 rounded-xl px-4 text-sm font-semibold inline-flex items-center justify-center gap-2"
+                                >
+                                    <span class="font-heading font-extrabold text-brand">F</span>
+                                    <span>Falso</span>
+                                </button>
                             </div>
                         </div>
 
-                        <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
-                            <div class="flex items-center gap-2">
+                        <!-- Rodapé do formulário -->
+                        <div class="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-soft">
+                            <div id="composer-correct-wrapper" class="flex items-center gap-2">
                                 <label for="q-correct" class="text-xs font-medium text-secondary">Resposta certa</label>
                                 <select id="q-correct" class="field-input h-10 rounded-xl px-3 text-sm font-semibold">
                                     <option value="A">A</option>
@@ -430,7 +502,7 @@
                                     <option value="C">C</option>
                                 </select>
                             </div>
-                            <button type="submit" id="btn-save-question" class="btn-primary h-10 px-5 rounded-xl text-sm font-semibold whitespace-nowrap shrink-0">
+                            <button type="submit" id="btn-save-question" class="btn-primary h-10 px-5 rounded-xl text-sm font-bold whitespace-nowrap shrink-0 ml-auto">
                                 Salvar questão
                             </button>
                         </div>
@@ -586,7 +658,7 @@
             </div>
 
             <div class="pt-5 border-t border-soft mt-6 space-y-1.5 text-xs text-muted">
-                <p>Atalhos na Arena: <span class="font-mono">A B C</span> responder · <span class="font-mono">Espaço</span> tempo · <span class="font-mono">N</span> próxima</p>
+                <p>Atalhos na Arena: <span class="font-mono">A–F / V F</span> responder · <span class="font-mono">Espaço</span> tempo · <span class="font-mono">N</span> próxima</p>
                 <p>Preferências salvas neste navegador.</p>
             </div>
         </div>

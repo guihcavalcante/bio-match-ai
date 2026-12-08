@@ -33,7 +33,7 @@
     },
     "PortalQuestion": {
       "title": "PortalQuestion",
-      "description": "Multiple-choice biology question published globally inside a PortalCollection.",
+      "description": "Biology question (multiple-choice A-F or True/False V/F) published globally inside a PortalCollection.",
       "type": "object",
       "properties": {
         "collectionId": {
@@ -43,6 +43,11 @@
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
+        "type": {
+          "type": "string",
+          "description": "Question format: multiple-choice or True/False.",
+          "enum": ["multiple", "boolean"]
+        },
         "text": {
           "type": "string",
           "description": "Question statement text.",
@@ -51,26 +56,50 @@
         },
         "optionA": {
           "type": "string",
-          "description": "Answer option A.",
+          "description": "Answer option A (multiple-choice).",
           "minLength": 1,
           "maxLength": 200
         },
         "optionB": {
           "type": "string",
-          "description": "Answer option B.",
+          "description": "Answer option B (multiple-choice).",
           "minLength": 1,
           "maxLength": 200
         },
         "optionC": {
           "type": "string",
-          "description": "Answer option C.",
+          "description": "Optional answer option C (multiple-choice).",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "optionD": {
+          "type": "string",
+          "description": "Optional answer option D (multiple-choice).",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "optionE": {
+          "type": "string",
+          "description": "Optional answer option E (multiple-choice).",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "optionF": {
+          "type": "string",
+          "description": "Optional answer option F (multiple-choice) or Falso (boolean).",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "optionV": {
+          "type": "string",
+          "description": "Answer option Verdadeiro (boolean).",
           "minLength": 1,
           "maxLength": 200
         },
         "correct": {
           "type": "string",
-          "description": "Correct answer letter.",
-          "enum": ["A", "B", "C"]
+          "description": "Correct answer key (A-F for multiple-choice, V or F for boolean).",
+          "enum": ["A", "B", "C", "D", "E", "F", "V"]
         },
         "visibility": {
           "type": "string",
@@ -92,10 +121,8 @@
       },
       "required": [
         "collectionId",
+        "type",
         "text",
-        "optionA",
-        "optionB",
-        "optionC",
         "correct",
         "visibility",
         "createdBy",

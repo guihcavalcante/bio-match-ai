@@ -29,9 +29,11 @@ test('firestore.rules synchronizes blueprint maxLength bounds and strict hasOnly
   const qProps = blueprint.entities.PortalQuestion.properties;
   assert.match(rules, new RegExp(`data\\.name\\.size\\(\\) <= ${colProps.name.maxLength}`));
   assert.match(rules, new RegExp(`data\\.text\\.size\\(\\) <= ${qProps.text.maxLength}`));
-  assert.match(rules, new RegExp(`data\\.optionA\\.size\\(\\) <= ${qProps.optionA.maxLength}`));
-  assert.match(rules, new RegExp(`data\\.optionB\\.size\\(\\) <= ${qProps.optionB.maxLength}`));
-  assert.match(rules, new RegExp(`data\\.optionC\\.size\\(\\) <= ${qProps.optionC.maxLength}`));
+  assert.match(rules, new RegExp(`val\\.size\\(\\) <= ${qProps.optionA.maxLength}`));
+  assert.match(rules, /isValidMultipleChoicePayload\(data\)/);
+  assert.match(rules, /isValidBooleanPayload\(data\)/);
+  assert.match(rules, /\('option' \+ data\.correct\) in data/);
+  assert.match(rules, /data\.correct in \['V', 'F'\]/);
   assert.match(rules, /data\.keys\(\)\.hasOnly\(\['name', 'visibility', 'createdBy', 'createdAt'\]\)/);
   assert.match(rules, /incoming\(\)\.createdAt == request\.time/);
   assert.match(rules, /exists\(\/databases\/\$\(database\)\/documents\/portalCollections\/\$\(collectionId\)\)/);

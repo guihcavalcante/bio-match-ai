@@ -1,5 +1,10 @@
 import {
     SCORE_RULES,
+    QUESTION_TYPES,
+    MULTIPLE_OPTION_LETTERS,
+    BLUEPRINT_LIMITS,
+    getQuestionType,
+    getQuestionOptionEntries,
     applyScoreDelta,
     getNextTeamIndex,
     drawRandomQuestion,
@@ -194,6 +199,14 @@ let activeGame = {
 };
 let activeTabId = 'tab-jogo';
 let composerOpen = false;
+let composerState = {
+    type: QUESTION_TYPES.MULTIPLE,
+    options: ['', '', ''],
+    correctMultiple: 'A',
+    correctBoolean: 'V',
+};
+let expandedQuestionIndices = new Set();
+let showAllQuestionDetails = false;
 let timerInterval = null;
 let timerRunning = false;
 let typingInterval = null;
@@ -252,6 +265,7 @@ async function initApp() {
     }
 
     saveToStorage();
+    renderComposerForm();
     updateUI();
 
     document.addEventListener('keydown', handleGlobalKeydown);
@@ -290,19 +304,19 @@ function handleGlobalKeydown(e) {
 
     const key = e.key.toLowerCase();
     if (!activeGame.revealed && activeGame.currentQuestion) {
-        if (key === 'a' || key === '1') {
+        const entries = getQuestionOptionEntries(activeGame.currentQuestion);
+        const optionKeys = entries.map(([k]) => k);
+        const upperKey = key.toUpperCase();
+
+        if (optionKeys.includes(upperKey)) {
             e.preventDefault();
-            verificarResposta('A');
+            verificarResposta(upperKey);
             return;
         }
-        if (key === 'b' || key === '2') {
+        const numIdx = Number.parseInt(key, 10) - 1;
+        if (Number.isInteger(numIdx) && numIdx >= 0 && numIdx < optionKeys.length) {
             e.preventDefault();
-            verificarResposta('B');
-            return;
-        }
-        if (key === 'c' || key === '3') {
-            e.preventDefault();
-            verificarResposta('C');
+            verificarResposta(optionKeys[numIdx]);
             return;
         }
         if (e.code === 'Space') {
@@ -465,6 +479,8 @@ function switchTab(tabId) {
     });
 
     if (tabId === 'tab-questoes') {
+        expandedQuestionIndices.clear();
+        showAllQuestionDetails = false;
         const merged = getMergedCollections();
         if (!gameData.selectedCollectionKey && merged.length > 0) {
             selectCollection(merged[0].key);
@@ -852,12 +868,155 @@ function toggleQuestionComposer(forceState) {
         btn.textContent = composerOpen ? 'Ocultar formulário' : '+ Nova questão';
     }
     if (composerOpen) {
+        renderComposerForm();
         document.getElementById('q-text')?.focus();
     }
 }
 
+function captureComposerOptionInputs() {
+    const inputs = document.querySelectorAll('#composer-options-list input[data-opt-index]');
+    if (inputs.length > 0) {
+        composerState.options = Array.from(inputs).map((el) => el.value);
+    }
+    const correctSelect = document.getElementById('q-correct');
+    if (correctSelect && correctSelect.value) {
+        composerState.correctMultiple = correctSelect.value;
+    }
+}
+
+function setComposerQuestionType(nextType) {
+    captureComposerOptionInputs();
+    composerState.type = nextType === QUESTION_TYPES.BOOLEAN ? QUESTION_TYPES.BOOLEAN : QUESTION_TYPES.MULTIPLE;
+    renderComposerForm();
+}
+
+function setComposerBooleanAnswer(answerKey) {
+    composerState.correctBoolean = answerKey === 'F' ? 'F' : 'V';
+    renderComposerForm();
+}
+
+function addComposerOption() {
+    captureComposerOptionInputs();
+    if (composerState.options.length >= BLUEPRINT_LIMITS.MAX_MULTIPLE_OPTIONS) return;
+    composerState.options.push('');
+    renderComposerForm();
+    const lastIdx = composerState.options.length - 1;
+    document.querySelector(`#composer-options-list input[data-opt-index="${lastIdx}"]`)?.focus();
+}
+
+function removeComposerOption(idx) {
+    captureComposerOptionInputs();
+    if (composerState.options.length <= BLUEPRINT_LIMITS.MIN_MULTIPLE_OPTIONS) return;
+    composerState.options.splice(idx, 1);
+    const validLetters = MULTIPLE_OPTION_LETTERS.slice(0, composerState.options.length);
+    if (!validLetters.includes(composerState.correctMultiple)) {
+        composerState.correctMultiple = validLetters[0] || 'A';
+    }
+    renderComposerForm();
+}
+
+function renderComposerForm() {
+    const isBoolean = composerState.type === QUESTION_TYPES.BOOLEAN;
+
+    document.querySelectorAll('[data-composer-type]').forEach((btn) => {
+        const active = btn.getAttribute('data-composer-type') === composerState.type;
+        btn.setAttribute('aria-pressed', String(active));
+    });
+
+    const qLabel = document.getElementById('q-text-label');
+    const qInput = document.getElementById('q-text');
+    if (qLabel) qLabel.textContent = isBoolean ? 'Afirmação (Verdadeiro ou Falso)' : 'Pergunta';
+    if (qInput) {
+        qInput.placeholder = isBoolean
+            ? 'Ex.: As briófitas possuem vasos condutores de seiva.'
+            : 'Digite a pergunta...';
+    }
+
+    document.getElementById('composer-multiple-section')?.classList.toggle('hidden', isBoolean);
+    document.getElementById('composer-boolean-section')?.classList.toggle('hidden', !isBoolean);
+    document.getElementById('composer-correct-wrapper')?.classList.toggle('hidden', isBoolean);
+
+    if (isBoolean) {
+        document.querySelectorAll('#composer-options-list input').forEach((el) => {
+            el.required = false;
+            el.disabled = true;
+        });
+        document.querySelectorAll('[data-boolean-correct]').forEach((btn) => {
+            const active = btn.getAttribute('data-boolean-correct') === composerState.correctBoolean;
+            btn.setAttribute('aria-pressed', String(active));
+        });
+        return;
+    }
+
+    const listEl = document.getElementById('composer-options-list');
+    const countEl = document.getElementById('composer-options-count');
+    const addBtn = document.getElementById('btn-add-option');
+    const correctSelect = document.getElementById('q-correct');
+
+    const count = composerState.options.length;
+    const canRemove = count > BLUEPRINT_LIMITS.MIN_MULTIPLE_OPTIONS;
+    const canAdd = count < BLUEPRINT_LIMITS.MAX_MULTIPLE_OPTIONS;
+
+    if (countEl) {
+        countEl.textContent = `${count} de ${BLUEPRINT_LIMITS.MAX_MULTIPLE_OPTIONS} opções`;
+    }
+    if (addBtn) {
+        addBtn.disabled = !canAdd;
+        addBtn.classList.toggle('hidden', !canAdd);
+    }
+
+    if (listEl) {
+        listEl.innerHTML = composerState.options
+            .map((val, idx) => {
+                const letter = MULTIPLE_OPTION_LETTERS[idx];
+                const removeBtn = canRemove
+                    ? `<button type="button" onclick="removeComposerOption(${idx})" aria-label="Remover alternativa ${letter}" class="h-10 w-10 inline-flex items-center justify-center rounded-xl text-muted hover:text-[var(--danger-text)] hover:bg-[var(--danger-soft)] transition-colors shrink-0">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+                       </button>`
+                    : '';
+                return `<div class="flex items-center gap-2">
+                    <span class="h-10 w-10 rounded-xl bg-[var(--bg-surface)] border border-soft font-heading font-bold text-xs text-secondary inline-flex items-center justify-center shrink-0" aria-hidden="true">${letter}</span>
+                    <label for="q-opt-${letter}" class="sr-only">Alternativa ${letter}</label>
+                    <input type="text" id="q-opt-${letter}" data-opt-index="${idx}" maxlength="200" value="${escapeHtml(val)}" placeholder="Alternativa ${letter}" required class="field-input flex-1 min-w-0 h-10 rounded-xl px-3.5 text-sm">
+                    ${removeBtn}
+                </div>`;
+            })
+            .join('');
+    }
+
+    if (correctSelect) {
+        const letters = MULTIPLE_OPTION_LETTERS.slice(0, count);
+        if (!letters.includes(composerState.correctMultiple)) {
+            composerState.correctMultiple = letters[0] || 'A';
+        }
+        correctSelect.innerHTML = letters
+            .map((letter) => `<option value="${letter}">${letter}</option>`)
+            .join('');
+        correctSelect.value = composerState.correctMultiple;
+    }
+}
+
+function toggleQuestionDetails(idx) {
+    if (expandedQuestionIndices.has(idx)) {
+        expandedQuestionIndices.delete(idx);
+    } else {
+        expandedQuestionIndices.add(idx);
+    }
+    renderQuestionsPool();
+}
+
+function toggleAllQuestionDetails() {
+    showAllQuestionDetails = !showAllQuestionDetails;
+    if (!showAllQuestionDetails) {
+        expandedQuestionIndices.clear();
+    }
+    renderQuestionsPool();
+}
+
 function selectCollection(key) {
     gameData.selectedCollectionKey = key;
+    expandedQuestionIndices.clear();
+    showAllQuestionDetails = false;
     saveToStorage();
     renderQuestionsPool();
     renderCollectionsList();
@@ -868,6 +1027,7 @@ function renderQuestionsPool() {
     const titleEl = document.getElementById('selected-collection-title');
     const scopeEl = document.getElementById('selected-collection-scope');
     const toggleBtn = document.getElementById('btn-toggle-composer');
+    const detailsAllBtn = document.getElementById('btn-toggle-all-details');
     const formEl = document.getElementById('form-add-question');
 
     const col = gameData.selectedCollectionKey ? findMergedCollection(gameData.selectedCollectionKey) : null;
@@ -876,6 +1036,7 @@ function renderQuestionsPool() {
         if (titleEl) titleEl.textContent = 'Selecione uma coleção';
         if (scopeEl) scopeEl.textContent = '';
         toggleBtn?.classList.add('hidden');
+        detailsAllBtn?.classList.add('hidden');
         formEl?.classList.add('hidden');
         composerOpen = false;
         if (poolEl) {
@@ -894,6 +1055,11 @@ function renderQuestionsPool() {
     if (toggleBtn) {
         toggleBtn.textContent = composerOpen ? 'Ocultar formulário' : '+ Nova questão';
     }
+    if (detailsAllBtn) {
+        detailsAllBtn.classList.toggle('hidden', qCount === 0);
+        detailsAllBtn.setAttribute('aria-pressed', String(showAllQuestionDetails));
+        detailsAllBtn.textContent = showAllQuestionDetails ? 'Ocultar respostas' : 'Mostrar respostas';
+    }
     formEl?.classList.toggle('hidden', !composerOpen);
 
     if (col.questions.length === 0) {
@@ -909,33 +1075,59 @@ function renderQuestionsPool() {
     poolEl.innerHTML = col.questions
         .map((q, i) => {
             const scopeText = q.scope === 'global' ? 'Portal' : 'Local';
+            const qType = getQuestionType(q);
+            const entries = getQuestionOptionEntries(q);
+            const typeText =
+                qType === QUESTION_TYPES.BOOLEAN
+                    ? 'V ou F'
+                    : `Múltipla escolha (${entries.length} opções)`;
+            const isExpanded = showAllQuestionDetails || expandedQuestionIndices.has(i);
             const canDelete = q.scope === 'local' || portalState.isAdmin;
+
+            const detailsBtn = `<button type="button" onclick="toggleQuestionDetails(${i})" aria-expanded="${isExpanded}" class="btn-secondary h-8 px-2.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0">
+                ${isExpanded ? 'Ocultar' : 'Ver detalhes'}
+            </button>`;
+
             const deleteBtn = canDelete
                 ? `<button type="button" onclick="deleteQuestion(${i})" aria-label="Excluir questão ${i + 1}" class="btn-ghost-danger h-8 px-2.5 rounded-lg text-xs font-medium shrink-0">Excluir</button>`
                 : '';
 
-            const optionsHtml = ['A', 'B', 'C']
-                .map((letter) => {
-                    const isRight = q.correct === letter;
-                    const optVal = q.options?.[letter] ?? '';
-                    return `<div class="flex items-baseline gap-1.5 text-xs ${isRight ? 'text-[var(--success-text)] font-semibold' : 'text-secondary'}">
-                        <span class="font-semibold shrink-0">${letter})</span>
-                        <span class="break-words">${escapeHtml(optVal)}${isRight ? ' ✓' : ''}</span>
-                    </div>`;
-                })
-                .join('');
+            let detailsBlock = '';
+            if (isExpanded) {
+                const correctLabel =
+                    qType === QUESTION_TYPES.BOOLEAN
+                        ? `${q.correct} · ${q.options?.[q.correct] || (q.correct === 'V' ? 'Verdadeiro' : 'Falso')}`
+                        : `Alternativa ${q.correct}`;
+                const optionsHtml = entries
+                    .map(([letter, optVal]) => {
+                        const isRight = q.correct === letter;
+                        return `<div class="flex items-baseline gap-1.5 text-xs ${isRight ? 'text-[var(--success-text)] font-semibold' : 'text-secondary'}">
+                            <span class="font-semibold shrink-0">${escapeHtml(letter)})</span>
+                            <span class="break-words">${escapeHtml(optVal)}${isRight ? ' ✓' : ''}</span>
+                        </div>`;
+                    })
+                    .join('');
 
-            return `<article class="py-4 space-y-2.5">
-                <div class="flex items-start justify-between gap-4">
+                detailsBlock = `<div class="panel-subtle rounded-xl p-3.5 mt-2.5 space-y-2">
+                    <p class="text-xs font-semibold text-brand">Gabarito: ${escapeHtml(correctLabel)}</p>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        ${optionsHtml}
+                    </div>
+                </div>`;
+            }
+
+            return `<article class="py-4">
+                <div class="flex flex-wrap sm:flex-nowrap items-start justify-between gap-3">
                     <div class="min-w-0 space-y-0.5">
-                        <p class="text-xs text-muted">Questão ${i + 1} · ${scopeText} · Resposta ${escapeHtml(q.correct)}</p>
+                        <p class="text-xs text-muted">Questão ${i + 1} · ${scopeText} · ${typeText}</p>
                         <h3 class="text-[15px] font-semibold text-primary leading-snug break-words">${escapeHtml(q.text)}</h3>
                     </div>
-                    ${deleteBtn}
+                    <div class="flex items-center gap-1.5 shrink-0">
+                        ${detailsBtn}
+                        ${deleteBtn}
+                    </div>
                 </div>
-                <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-0.5">
-                    ${optionsHtml}
-                </div>
+                ${detailsBlock}
             </article>`;
         })
         .join('');
@@ -948,13 +1140,22 @@ async function addQuestion(e) {
     const col = findMergedCollection(gameData.selectedCollectionKey);
     if (!col) return;
 
-    const validation = validateQuestionInput({
-        text: document.getElementById('q-text').value,
-        optA: document.getElementById('q-optA').value,
-        optB: document.getElementById('q-optB').value,
-        optC: document.getElementById('q-optC').value,
-        correct: document.getElementById('q-correct').value,
-    });
+    captureComposerOptionInputs();
+    const payloadInput =
+        composerState.type === QUESTION_TYPES.BOOLEAN
+            ? {
+                  type: QUESTION_TYPES.BOOLEAN,
+                  text: document.getElementById('q-text').value,
+                  correct: composerState.correctBoolean,
+              }
+            : {
+                  type: QUESTION_TYPES.MULTIPLE,
+                  text: document.getElementById('q-text').value,
+                  optionsList: composerState.options,
+                  correct: document.getElementById('q-correct')?.value || composerState.correctMultiple,
+              };
+
+    const validation = validateQuestionInput(payloadInput);
 
     if (!validation.valid) {
         showBanner('question-bank-feedback', validation.error, 'warning');
@@ -997,10 +1198,10 @@ async function addQuestion(e) {
 }
 
 function clearQuestionForm() {
-    document.getElementById('q-text').value = '';
-    document.getElementById('q-optA').value = '';
-    document.getElementById('q-optB').value = '';
-    document.getElementById('q-optC').value = '';
+    const qText = document.getElementById('q-text');
+    if (qText) qText.value = '';
+    composerState.options = composerState.options.map(() => '');
+    renderComposerForm();
 }
 
 async function deleteQuestion(idx) {
@@ -1253,20 +1454,28 @@ function drawQuestion(teamIdx) {
     const oracleBtn = document.getElementById('btn-oraculo');
     if (oracleBtn) oracleBtn.disabled = false;
 
-    const opts = activeGame.currentQuestion.options;
-    document.getElementById('game-options-container').innerHTML = Object.keys(opts)
-        .map(
-            (l) => `
+    const qType = getQuestionType(activeGame.currentQuestion);
+    const entries = getQuestionOptionEntries(activeGame.currentQuestion);
+    const optionsContainer = document.getElementById('game-options-container');
+    if (optionsContainer) {
+        const useTwoCols = qType === QUESTION_TYPES.BOOLEAN || entries.length >= 5;
+        optionsContainer.className = useTwoCols
+            ? 'grid grid-cols-1 sm:grid-cols-2 gap-3'
+            : 'space-y-3';
+        optionsContainer.innerHTML = entries
+            .map(
+                ([l, label]) => `
         <button type="button" onclick="verificarResposta('${l}')" id="opt-btn-${l}" class="option-card w-full text-left px-4 py-4 rounded-xl flex items-center justify-between gap-4">
             <span class="flex items-center gap-3.5 min-w-0">
                 <span class="option-letter h-9 w-9 rounded-lg font-heading text-sm font-bold inline-flex items-center justify-center shrink-0">${escapeHtml(l)}</span>
-                <span class="text-sm sm:text-base font-medium leading-snug break-words">${escapeHtml(opts[l])}</span>
+                <span class="text-sm sm:text-base font-medium leading-snug break-words">${escapeHtml(label)}</span>
             </span>
             <span id="opt-state-${l}" class="text-xs font-semibold whitespace-nowrap shrink-0"></span>
         </button>
     `,
-        )
-        .join('');
+            )
+            .join('');
+    }
 
     timeLeft = appSettings.roundDuration;
     updateTimerVisual();
@@ -1497,6 +1706,12 @@ Object.assign(window, {
     selectCollectionByIndex,
     deleteCollectionByIndex,
     toggleQuestionComposer,
+    setComposerQuestionType,
+    setComposerBooleanAnswer,
+    addComposerOption,
+    removeComposerOption,
+    toggleQuestionDetails,
+    toggleAllQuestionDetails,
     addQuestion,
     deleteQuestion,
     updateManualScore,

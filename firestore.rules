@@ -65,13 +65,18 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
-    function isValidPortalQuestion(data, parentCollectionId) {
-      return data.keys().hasAll([
+    function isValidOptionText(val) {
+      return val is string && val.size() >= 1 && val.size() <= 200;
+    }
+
+    function isValidMultipleChoicePayload(data) {
+      return data.type == 'multiple' &&
+        data.keys().hasAll([
           'collectionId',
+          'type',
           'text',
           'optionA',
           'optionB',
-          'optionC',
           'correct',
           'visibility',
           'createdBy',
@@ -79,25 +84,66 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'collectionId',
+          'type',
           'text',
           'optionA',
           'optionB',
           'optionC',
+          'optionD',
+          'optionE',
+          'optionF',
           'correct',
           'visibility',
           'createdBy',
           'createdAt'
         ]) &&
-        isValidId(data.collectionId) &&
+        isValidOptionText(data.optionA) &&
+        isValidOptionText(data.optionB) &&
+        (!('optionC' in data) || isValidOptionText(data.optionC)) &&
+        (!('optionD' in data) || isValidOptionText(data.optionD)) &&
+        (!('optionE' in data) || isValidOptionText(data.optionE)) &&
+        (!('optionF' in data) || isValidOptionText(data.optionF)) &&
+        data.correct in ['A', 'B', 'C', 'D', 'E', 'F'] &&
+        ('option' + data.correct) in data;
+    }
+
+    function isValidBooleanPayload(data) {
+      return data.type == 'boolean' &&
+        data.keys().hasAll([
+          'collectionId',
+          'type',
+          'text',
+          'optionV',
+          'optionF',
+          'correct',
+          'visibility',
+          'createdBy',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'collectionId',
+          'type',
+          'text',
+          'optionV',
+          'optionF',
+          'correct',
+          'visibility',
+          'createdBy',
+          'createdAt'
+        ]) &&
+        isValidOptionText(data.optionV) &&
+        isValidOptionText(data.optionF) &&
+        data.correct in ['V', 'F'];
+    }
+
+    function isValidPortalQuestion(data, parentCollectionId) {
+      return isValidId(data.collectionId) &&
         data.collectionId == parentCollectionId &&
         data.text is string && data.text.size() >= 1 && data.text.size() <= 500 &&
-        data.optionA is string && data.optionA.size() >= 1 && data.optionA.size() <= 200 &&
-        data.optionB is string && data.optionB.size() >= 1 && data.optionB.size() <= 200 &&
-        data.optionC is string && data.optionC.size() >= 1 && data.optionC.size() <= 200 &&
-        data.correct in ['A', 'B', 'C'] &&
         data.visibility == 'public' &&
         isValidId(data.createdBy) &&
-        data.createdAt is timestamp;
+        data.createdAt is timestamp &&
+        (isValidMultipleChoicePayload(data) || isValidBooleanPayload(data));
     }
 
     // ===============================================================
@@ -168,7 +214,18 @@ service cloud.firestore {
           incoming().collectionId == existing().collectionId &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['text', 'optionA', 'optionB', 'optionC', 'correct']) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'type',
+            'text',
+            'optionA',
+            'optionB',
+            'optionC',
+            'optionD',
+            'optionE',
+            'optionF',
+            'optionV',
+            'correct'
+          ]) &&
           isAdmin() &&
           get(/databases/$(database)/documents/portalCollections/$(collectionId)).data.visibility == 'public';
 
