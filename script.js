@@ -16,6 +16,7 @@ import {
     getAiCacheKey,
     countCollectionOfflineAiCoverage,
     isRetryableHttpStatus,
+    classifyGeminiClientError,
     resolveGeminiApiUrl,
     resolveHealthApiUrl,
     validateCollectionName,
@@ -1702,7 +1703,7 @@ function delayMs(ms) {
 
 async function requestGeminiText(prompt, options = {}) {
     const maxAttempts = options.maxAttempts ?? 3;
-    const timeoutMs = options.timeoutMs ?? 12000;
+    const timeoutMs = options.timeoutMs ?? 25000;
     const onRetry = typeof options.onRetry === 'function' ? options.onRetry : null;
 
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -1712,6 +1713,7 @@ async function requestGeminiText(prompt, options = {}) {
     }
 
     const apiUrl = resolveGeminiApiUrl(window.location.hostname);
+    const isSameOrigin = apiUrl.startsWith('/');
     let lastError = null;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
@@ -1722,46 +1724,49 @@ async function requestGeminiText(prompt, options = {}) {
             const response = await fetch(apiUrl, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
+                credentials: isSameOrigin ? 'same-origin' : 'omit',
                 body: JSON.stringify({ prompt }),
                 signal: controller.signal,
             });
             clearTimeout(timerId);
 
-            const data = await response.json().catch(() => ({}));
+            const contentType = response.headers.get('content-type') || '';
+            const isJson = contentType.toLowerCase().includes('application/json');
+            const data = isJson ? await response.json().catch(() => null) : null;
+
             if (!response.ok) {
-                const err = new Error(data.error || `Erro ${response.status} ao consultar o Oráculo.`);
+                const err = new Error(data?.error || `Erro ${response.status} ao consultar o Oráculo.`);
                 err.status = response.status;
-                if (attempt < maxAttempts && data.retryable !== false && isRetryableHttpStatus(response.status)) {
-                    lastError = err;
-                    if (onRetry) onRetry(attempt + 1, maxAttempts);
-                    await delayMs(900 * attempt);
-                    continue;
-                }
+                err.retryable = data?.retryable !== false && isRetryableHttpStatus(response.status);
                 throw err;
+            }
+
+            if (!isJson || !data) {
+                const nonJsonErr = new Error('Resposta inesperada do servidor.');
+                nonJsonErr.code = 'NON_JSON_RESPONSE';
+                throw nonJsonErr;
             }
 
             const text = typeof data.text === 'string' ? data.text.trim() : '';
             if (!text) {
-                throw new Error('O Oráculo não conseguiu gerar uma resposta clara.');
+                const emptyErr = new Error('O Oráculo não conseguiu gerar uma resposta clara.');
+                emptyErr.code = 'EMPTY_RESPONSE';
+                throw emptyErr;
             }
             return text;
         } catch (error) {
             clearTimeout(timerId);
-            lastError = error;
-            const isAbortOrNetwork = error?.name === 'AbortError' || error instanceof TypeError || !error?.status;
-            if (attempt < maxAttempts && isAbortOrNetwork) {
+            const classified = classifyGeminiClientError(error);
+            lastError = new Error(classified.message);
+            lastError.status = error?.status;
+            lastError.code = error?.code;
+
+            if (attempt < maxAttempts && classified.retryable) {
                 if (onRetry) onRetry(attempt + 1, maxAttempts);
                 await delayMs(900 * attempt);
                 continue;
             }
-            if (isAbortOrNetwork) {
-                const netErr = new Error(
-                    'Conexão instável ou bloqueada pela rede escolar. Dica: use "Preparar IA offline" no Banco de questões quando estiver em uma rede boa.',
-                );
-                netErr.isNetwork = true;
-                throw netErr;
-            }
-            throw error;
+            throw lastError;
         }
     }
 
@@ -1844,7 +1849,7 @@ async function usarOraculo() {
         const prompt = buildOraclePrompt(q);
         const text = await requestGeminiText(prompt, {
             maxAttempts: 3,
-            timeoutMs: 12000,
+            timeoutMs: 25000,
             onRetry: (nextAttempt, total) => {
                 if (token !== aiRequestToken) return;
                 renderAiFeedback(
@@ -1862,7 +1867,7 @@ async function usarOraculo() {
         renderAiFeedback('Dica do Oráculo', text, { animate: true, showRetry: false });
     } catch (error) {
         if (token !== aiRequestToken) return;
-        console.error('ERRO DETALHADO DA API:', error);
+        console.warn('Oráculo indisponível:', error?.message || error);
         if (oracleBtn && !activeGame.revealed) oracleBtn.disabled = false;
         lastFailedAiAction = () => usarOraculo();
         renderAiFeedback(
@@ -1905,7 +1910,7 @@ async function explicarErroComIA(letraErrada) {
         const prompt = buildErrorExplanationPrompt(q, letraErrada);
         const text = await requestGeminiText(prompt, {
             maxAttempts: cachedGeneral ? 2 : 3,
-            timeoutMs: cachedGeneral ? 7000 : 12000,
+            timeoutMs: cachedGeneral ? 10000 : 25000,
             onRetry: (nextAttempt, total) => {
                 if (token !== aiRequestToken) return;
                 renderAiFeedback(
@@ -1922,7 +1927,7 @@ async function explicarErroComIA(letraErrada) {
         renderAiFeedback('Explicação da IA', text, { animate: true, showRetry: false });
     } catch (error) {
         if (token !== aiRequestToken) return;
-        console.error('ERRO DETALHADO DA API:', error);
+        console.warn('Explicação da IA indisponível:', error?.message || error);
         if (cachedGeneral) {
             renderAiFeedback('Explicação da IA · Offline', cachedGeneral, { animate: true, showRetry: false });
             return;
@@ -1972,7 +1977,7 @@ async function prepareCollectionOfflineAi() {
             if (!aiCache[oracleKey]) {
                 const hintText = await requestGeminiText(buildOraclePrompt(q), {
                     maxAttempts: 2,
-                    timeoutMs: 15000,
+                    timeoutMs: 30000,
                 });
                 aiCache[oracleKey] = hintText;
                 saveAiCache();
@@ -1981,7 +1986,7 @@ async function prepareCollectionOfflineAi() {
             if (!aiCache[explainKey]) {
                 const explainText = await requestGeminiText(buildGeneralExplanationPrompt(q), {
                     maxAttempts: 2,
-                    timeoutMs: 15000,
+                    timeoutMs: 30000,
                 });
                 aiCache[explainKey] = explainText;
                 saveAiCache();
@@ -2005,7 +2010,7 @@ async function prepareCollectionOfflineAi() {
             'success',
         );
     } catch (error) {
-        console.error('Erro ao preparar IA offline:', error);
+        console.warn('Preparação offline da IA interrompida:', error?.message || error);
         const partial = countCollectionOfflineAiCoverage(col.questions, aiCache);
         showBanner(
             'question-bank-feedback',

@@ -12,7 +12,7 @@ const PORT = Number(process.env.PORT) || 3000;
 const HOST = '0.0.0.0';
 const GEMINI_MODEL = 'gemini-4-hydrogen';
 const MAX_PROMPT_CACHE = 250;
-const MAX_SERVER_RETRIES = 3;
+const MAX_SERVER_RETRIES = 2;
 
 let cachedAiClient = null;
 let cachedApiKey = null;
@@ -92,7 +92,10 @@ app.use(express.json({ limit: '16kb' }));
 
 app.use('/api', (req, res, next) => {
     const origin = req.headers.origin;
-    if (origin && isAllowedOrigin(origin, process.env.ALLOWED_ORIGINS)) {
+    const host = req.headers.host;
+    const isSameHostOrigin =
+        Boolean(origin && host) && (origin === `https://${host}` || origin === `http://${host}`);
+    if (origin && (isSameHostOrigin || isAllowedOrigin(origin, process.env.ALLOWED_ORIGINS))) {
         res.setHeader('Access-Control-Allow-Origin', origin);
         res.setHeader('Vary', 'Origin');
         res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
@@ -148,15 +151,18 @@ app.post('/api/gemini', async (req, res) => {
         if (status === 400 || status === 403) {
             return res.status(status).json({
                 error: 'Falha de autenticação na API Gemini. Verifique sua chave em Settings > Secrets.',
+                retryable: false,
             });
         }
         if (status === 429) {
             return res.status(429).json({
                 error: 'Limite de requisições da IA atingido. Tente novamente em instantes.',
+                retryable: true,
             });
         }
         return res.status(502).json({
             error: 'Falha de conexão com o núcleo de IA. Tente novamente.',
+            retryable: true,
         });
     }
 });
