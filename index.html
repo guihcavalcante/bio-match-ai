@@ -235,8 +235,18 @@
                         </h2>
 
                         <!-- Dica / Explicação da IA -->
-                        <div id="ai-feedback-box" class="hidden ai-tutor-box rounded-2xl p-4 sm:p-5 space-y-1.5">
-                            <p id="ai-feedback-title" class="ai-tutor-title text-xs font-bold">Dica do Oráculo</p>
+                        <div id="ai-feedback-box" class="hidden ai-tutor-box rounded-2xl p-4 sm:p-5 space-y-2">
+                            <div class="flex items-center justify-between gap-2">
+                                <p id="ai-feedback-title" class="ai-tutor-title text-xs font-bold">Dica do Oráculo</p>
+                                <button
+                                    type="button"
+                                    id="btn-ai-retry"
+                                    onclick="retryLastAiRequest()"
+                                    class="hidden btn-secondary h-7 px-2.5 rounded-lg text-[11px] font-semibold whitespace-nowrap shrink-0"
+                                >
+                                    Tentar novamente
+                                </button>
+                            </div>
                             <p id="ai-feedback-text" class="text-sm text-primary leading-relaxed">Consultando o Oráculo...</p>
                         </div>
 
@@ -383,6 +393,14 @@
                         </div>
 
                         <div class="flex flex-wrap items-center gap-2 shrink-0">
+                            <button
+                                type="button"
+                                id="btn-prepare-offline-ai"
+                                onclick="prepareCollectionOfflineAi()"
+                                class="hidden btn-secondary h-10 px-3.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0"
+                            >
+                                Preparar IA offline
+                            </button>
                             <button
                                 type="button"
                                 id="btn-toggle-all-details"
@@ -639,7 +657,27 @@
                     </div>
                 </div>
 
-                <!-- 5. Zerar Placar -->
+                <!-- 5. Pacote Offline (Escola / Sem Internet) -->
+                <div class="pt-4 border-t border-soft space-y-2.5">
+                    <div>
+                        <p class="text-sm font-semibold text-primary">Pacote offline (questões + IA)</p>
+                        <p class="text-xs text-muted mt-0.5 leading-relaxed">
+                            Prepare as dicas de IA em casa e leve tudo em um arquivo para usar no computador da escola mesmo sem internet.
+                        </p>
+                    </div>
+                    <div class="grid grid-cols-2 gap-2">
+                        <button type="button" id="btn-export-offline" onclick="exportOfflineBackup()" class="btn-secondary h-10 rounded-xl text-xs font-semibold">
+                            Exportar (.json)
+                        </button>
+                        <button type="button" id="btn-import-offline" onclick="triggerOfflineImport()" class="btn-secondary h-10 rounded-xl text-xs font-semibold">
+                            Importar (.json)
+                        </button>
+                    </div>
+                    <input type="file" id="offline-backup-file" accept=".json,application/json" onchange="handleOfflineBackupImport(event)" class="hidden">
+                    <p id="offline-backup-feedback" role="status" class="hidden text-xs text-brand leading-relaxed"></p>
+                </div>
+
+                <!-- 6. Zerar Placar -->
                 <div class="pt-4 border-t border-soft space-y-2.5">
                     <p class="text-sm font-semibold text-primary">Placar das equipes</p>
                     <div id="reset-score-default">

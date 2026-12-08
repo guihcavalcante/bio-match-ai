@@ -12,13 +12,20 @@ import {
     escapeHtml,
     buildOraclePrompt,
     buildErrorExplanationPrompt,
+    buildGeneralExplanationPrompt,
+    getAiCacheKey,
+    countCollectionOfflineAiCoverage,
+    isRetryableHttpStatus,
     resolveGeminiApiUrl,
+    resolveHealthApiUrl,
     validateCollectionName,
     validateQuestionInput,
     mergePortalAndLocalCollections,
     DEFAULT_SETTINGS,
     normalizeSettings,
     computeMatchSummary,
+    buildOfflineBackupPayload,
+    mergeOfflineBackupPayload,
 } from './lib/game-logic.js';
 import {
     initFirebase,
@@ -205,12 +212,46 @@ let composerState = {
     correctMultiple: 'A',
     correctBoolean: 'V',
 };
+const AI_CACHE_STORAGE_KEY = 'biomatch_ai_cache_v1';
+let aiCache = {};
+let aiRequestToken = 0;
+let lastFailedAiAction = null;
+let offlinePrepState = {
+    running: false,
+    collectionKey: '',
+    done: 0,
+    total: 0,
+};
 let expandedQuestionIndices = new Set();
 let showAllQuestionDetails = false;
 let timerInterval = null;
 let timerRunning = false;
 let typingInterval = null;
 let timeLeft = DEFAULT_SETTINGS.roundDuration;
+
+function loadAiCache() {
+    try {
+        const raw = localStorage.getItem(AI_CACHE_STORAGE_KEY);
+        const parsed = raw ? JSON.parse(raw) : {};
+        aiCache = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+        aiCache = {};
+    }
+}
+
+function saveAiCache() {
+    try {
+        localStorage.setItem(AI_CACHE_STORAGE_KEY, JSON.stringify(aiCache));
+    } catch (error) {
+        console.warn('Não foi possível salvar cache local da IA:', error);
+    }
+}
+
+function warmUpApiServer() {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    const healthUrl = resolveHealthApiUrl(window.location.hostname);
+    fetch(healthUrl, { method: 'GET', cache: 'no-store' }).catch(() => {});
+}
 
 const defaultCollections = {
     'Pteridófitas (Nova Unidade)': [
@@ -241,6 +282,8 @@ function findMergedCollection(key) {
 
 async function initApp() {
     loadSettings();
+    loadAiCache();
+    warmUpApiServer();
     timeLeft = appSettings.roundDuration;
 
     try {
@@ -1028,6 +1071,7 @@ function renderQuestionsPool() {
     const scopeEl = document.getElementById('selected-collection-scope');
     const toggleBtn = document.getElementById('btn-toggle-composer');
     const detailsAllBtn = document.getElementById('btn-toggle-all-details');
+    const offlineAiBtn = document.getElementById('btn-prepare-offline-ai');
     const formEl = document.getElementById('form-add-question');
 
     const col = gameData.selectedCollectionKey ? findMergedCollection(gameData.selectedCollectionKey) : null;
@@ -1037,6 +1081,7 @@ function renderQuestionsPool() {
         if (scopeEl) scopeEl.textContent = '';
         toggleBtn?.classList.add('hidden');
         detailsAllBtn?.classList.add('hidden');
+        offlineAiBtn?.classList.add('hidden');
         formEl?.classList.add('hidden');
         composerOpen = false;
         if (poolEl) {
@@ -1047,13 +1092,29 @@ function renderQuestionsPool() {
 
     const qCount = col.questions.length;
     const qWord = qCount === 1 ? 'questão' : 'questões';
+    const coverage = countCollectionOfflineAiCoverage(col.questions, aiCache);
     if (titleEl) titleEl.textContent = col.name;
     if (scopeEl) {
-        scopeEl.textContent = `${col.scope === 'global' ? 'Portal global' : 'Salva localmente'} · ${qCount} ${qWord}`;
+        const offlineMeta = coverage.ready > 0 ? ` · IA offline: ${coverage.ready}/${coverage.total}` : '';
+        scopeEl.textContent = `${col.scope === 'global' ? 'Portal global' : 'Salva localmente'} · ${qCount} ${qWord}${offlineMeta}`;
     }
     toggleBtn?.classList.remove('hidden');
     if (toggleBtn) {
         toggleBtn.textContent = composerOpen ? 'Ocultar formulário' : '+ Nova questão';
+    }
+    if (offlineAiBtn) {
+        offlineAiBtn.classList.toggle('hidden', qCount === 0);
+        const isPreparingThis = offlinePrepState.running && offlinePrepState.collectionKey === col.key;
+        offlineAiBtn.disabled = offlinePrepState.running;
+        if (isPreparingThis) {
+            offlineAiBtn.textContent = `Preparando IA (${offlinePrepState.done}/${offlinePrepState.total})...`;
+        } else if (coverage.total > 0 && coverage.ready === coverage.total) {
+            offlineAiBtn.textContent = `IA offline pronta (${coverage.ready}/${coverage.total})`;
+        } else if (coverage.ready > 0) {
+            offlineAiBtn.textContent = `Preparar IA offline (${coverage.ready}/${coverage.total})`;
+        } else {
+            offlineAiBtn.textContent = 'Preparar IA offline';
+        }
     }
     if (detailsAllBtn) {
         detailsAllBtn.classList.toggle('hidden', qCount === 0);
@@ -1323,6 +1384,7 @@ function startGame() {
 
     showSetupError('');
     initAudio();
+    warmUpApiServer();
     activeGame.isRunning = true;
     activeGame.collectionKey = key;
     activeGame.totalQuestions = questions.length;
@@ -1425,7 +1487,10 @@ function stopTimer() {
 function drawQuestion(teamIdx) {
     stopTimer();
     clearInterval(typingInterval);
+    aiRequestToken += 1;
+    lastFailedAiAction = null;
     document.getElementById('ai-feedback-box')?.classList.add('hidden');
+    document.getElementById('btn-ai-retry')?.classList.add('hidden');
 
     if (activeGame.remainingQuestions.length === 0) {
         renderRoundSummary();
@@ -1629,56 +1694,115 @@ function revelarGabarito(alreadyMarkedLetter = null) {
 }
 
 // ==========================================
-// 7. INTEGRAÇÃO COM GOOGLE GEMINI API (Server-Side)
+// 7. INTEGRAÇÃO COM GOOGLE GEMINI API (Resiliente + Cache Offline)
 // ==========================================
-async function chamarGemini(prompt, elementId, titleText = 'Dica do Oráculo') {
+function delayMs(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function requestGeminiText(prompt, options = {}) {
+    const maxAttempts = options.maxAttempts ?? 3;
+    const timeoutMs = options.timeoutMs ?? 12000;
+    const onRetry = typeof options.onRetry === 'function' ? options.onRetry : null;
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        const offlineErr = new Error('Sem conexão com a internet no momento.');
+        offlineErr.isNetwork = true;
+        throw offlineErr;
+    }
+
+    const apiUrl = resolveGeminiApiUrl(window.location.hostname);
+    let lastError = null;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+        const controller = new AbortController();
+        const timerId = setTimeout(() => controller.abort(), timeoutMs);
+
+        try {
+            const response = await fetch(apiUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ prompt }),
+                signal: controller.signal,
+            });
+            clearTimeout(timerId);
+
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) {
+                const err = new Error(data.error || `Erro ${response.status} ao consultar o Oráculo.`);
+                err.status = response.status;
+                if (attempt < maxAttempts && data.retryable !== false && isRetryableHttpStatus(response.status)) {
+                    lastError = err;
+                    if (onRetry) onRetry(attempt + 1, maxAttempts);
+                    await delayMs(900 * attempt);
+                    continue;
+                }
+                throw err;
+            }
+
+            const text = typeof data.text === 'string' ? data.text.trim() : '';
+            if (!text) {
+                throw new Error('O Oráculo não conseguiu gerar uma resposta clara.');
+            }
+            return text;
+        } catch (error) {
+            clearTimeout(timerId);
+            lastError = error;
+            const isAbortOrNetwork = error?.name === 'AbortError' || error instanceof TypeError || !error?.status;
+            if (attempt < maxAttempts && isAbortOrNetwork) {
+                if (onRetry) onRetry(attempt + 1, maxAttempts);
+                await delayMs(900 * attempt);
+                continue;
+            }
+            if (isAbortOrNetwork) {
+                const netErr = new Error(
+                    'Conexão instável ou bloqueada pela rede escolar. Dica: use "Preparar IA offline" no Banco de questões quando estiver em uma rede boa.',
+                );
+                netErr.isNetwork = true;
+                throw netErr;
+            }
+            throw error;
+        }
+    }
+
+    throw lastError || new Error('Falha de conexão com a IA.');
+}
+
+function renderAiFeedback(titleText, text, { animate = false, showRetry = false } = {}) {
     const box = document.getElementById('ai-feedback-box');
     const titleEl = document.getElementById('ai-feedback-title');
-    const textBox = document.getElementById(elementId);
+    const textBox = document.getElementById('ai-feedback-text');
+    const retryBtn = document.getElementById('btn-ai-retry');
 
     clearInterval(typingInterval);
     if (titleEl) titleEl.textContent = titleText;
-    box.classList.remove('hidden');
-    textBox.innerText = 'Consultando o Oráculo...';
+    if (retryBtn) retryBtn.classList.toggle('hidden', !showRetry);
+    box?.classList.remove('hidden');
 
-    try {
-        const apiUrl = resolveGeminiApiUrl(window.location.hostname);
-        const response = await fetch(apiUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ prompt }),
-        });
+    if (!textBox) return;
+    if (!animate) {
+        textBox.textContent = text;
+        return;
+    }
 
-        const data = await response.json().catch(() => ({}));
+    textBox.textContent = '';
+    let i = 0;
+    typingInterval = setInterval(() => {
+        i += 1;
+        textBox.textContent = text.slice(0, i);
+        if (i >= text.length) clearInterval(typingInterval);
+    }, 14);
+}
 
-        if (!response.ok) {
-            throw new Error(data.error || `Erro ${response.status} ao consultar o Oráculo.`);
-        }
-
-        if (data.text) {
-            const textoIA = data.text;
-            textBox.innerText = '';
-            let i = 0;
-            typingInterval = setInterval(() => {
-                textBox.innerText += textoIA.charAt(i);
-                i++;
-                if (i >= textoIA.length) clearInterval(typingInterval);
-            }, 18);
-        } else {
-            textBox.innerText = 'O Oráculo não conseguiu gerar uma resposta clara.';
-        }
-    } catch (error) {
-        console.error('ERRO DETALHADO DA API:', error);
-        textBox.innerText = `${error.message || 'Falha de conexão com a IA.'}`;
+function retryLastAiRequest() {
+    if (typeof lastFailedAiAction === 'function') {
+        const fn = lastFailedAiAction;
+        lastFailedAiAction = null;
+        fn();
     }
 }
 
-function usarOraculo() {
-    if (activeGame.revealed || !activeGame.currentQuestion) return;
-
-    stopTimer();
-    soundMagic();
-
+function applyOraclePenalty() {
     const team = gameData.teams[activeGame.currentTeamIdx];
     if (team) {
         team.score = applyScoreDelta(team.score, SCORE_RULES.ORACLE);
@@ -1686,15 +1810,289 @@ function usarOraculo() {
     saveToStorage();
     renderScoreboard();
     renderTeamsList();
-
-    const prompt = buildOraclePrompt(activeGame.currentQuestion);
-    chamarGemini(prompt, 'ai-feedback-text', 'Dica do Oráculo');
+    renderSetupPickers();
 }
 
-function explicarErroComIA(letraErrada) {
+async function usarOraculo() {
+    if (activeGame.revealed || !activeGame.currentQuestion) return;
+
+    const q = activeGame.currentQuestion;
+    const oracleBtn = document.getElementById('btn-oraculo');
+    const cacheKey = getAiCacheKey(q, 'oracle');
+    const cachedHint = aiCache[cacheKey];
+
+    stopTimer();
+    soundMagic();
+    lastFailedAiAction = null;
+
+    if (cachedHint) {
+        if (oracleBtn) oracleBtn.disabled = true;
+        applyOraclePenalty();
+        const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+        renderAiFeedback(isOffline ? 'Dica do Oráculo · Offline' : 'Dica do Oráculo', cachedHint, {
+            animate: true,
+            showRetry: false,
+        });
+        return;
+    }
+
+    const token = ++aiRequestToken;
+    if (oracleBtn) oracleBtn.disabled = true;
+    renderAiFeedback('Dica do Oráculo', 'Consultando o Oráculo...', { animate: false, showRetry: false });
+
+    try {
+        const prompt = buildOraclePrompt(q);
+        const text = await requestGeminiText(prompt, {
+            maxAttempts: 3,
+            timeoutMs: 12000,
+            onRetry: (nextAttempt, total) => {
+                if (token !== aiRequestToken) return;
+                renderAiFeedback(
+                    'Dica do Oráculo',
+                    `Rede lenta ou instável — tentando novamente (${nextAttempt}/${total})...`,
+                    { animate: false, showRetry: false },
+                );
+            },
+        });
+        if (token !== aiRequestToken) return;
+
+        aiCache[cacheKey] = text;
+        saveAiCache();
+        applyOraclePenalty();
+        renderAiFeedback('Dica do Oráculo', text, { animate: true, showRetry: false });
+    } catch (error) {
+        if (token !== aiRequestToken) return;
+        console.error('ERRO DETALHADO DA API:', error);
+        if (oracleBtn && !activeGame.revealed) oracleBtn.disabled = false;
+        lastFailedAiAction = () => usarOraculo();
+        renderAiFeedback(
+            'Dica do Oráculo indisponível',
+            `${error.message || 'Falha de conexão com a IA.'} (Nenhum ponto foi descontado.)`,
+            { animate: false, showRetry: true },
+        );
+    }
+}
+
+async function explicarErroComIA(letraErrada) {
     if (!activeGame.currentQuestion) return;
-    const prompt = buildErrorExplanationPrompt(activeGame.currentQuestion, letraErrada);
-    chamarGemini(prompt, 'ai-feedback-text', 'Explicação da IA');
+
+    const q = activeGame.currentQuestion;
+    const wrongKey = getAiCacheKey(q, 'explain_wrong', letraErrada);
+    const generalKey = getAiCacheKey(q, 'explain_general');
+    const cachedSpecific = aiCache[wrongKey];
+    const cachedGeneral = aiCache[generalKey];
+
+    lastFailedAiAction = null;
+
+    if (cachedSpecific) {
+        const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+        renderAiFeedback(isOffline ? 'Explicação da IA · Offline' : 'Explicação da IA', cachedSpecific, {
+            animate: true,
+            showRetry: false,
+        });
+        return;
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false && cachedGeneral) {
+        renderAiFeedback('Explicação da IA · Offline', cachedGeneral, { animate: true, showRetry: false });
+        return;
+    }
+
+    const token = ++aiRequestToken;
+    renderAiFeedback('Explicação da IA', 'Gerando explicação...', { animate: false, showRetry: false });
+
+    try {
+        const prompt = buildErrorExplanationPrompt(q, letraErrada);
+        const text = await requestGeminiText(prompt, {
+            maxAttempts: cachedGeneral ? 2 : 3,
+            timeoutMs: cachedGeneral ? 7000 : 12000,
+            onRetry: (nextAttempt, total) => {
+                if (token !== aiRequestToken) return;
+                renderAiFeedback(
+                    'Explicação da IA',
+                    `Conexão instável — tentando novamente (${nextAttempt}/${total})...`,
+                    { animate: false, showRetry: false },
+                );
+            },
+        });
+        if (token !== aiRequestToken) return;
+
+        aiCache[wrongKey] = text;
+        saveAiCache();
+        renderAiFeedback('Explicação da IA', text, { animate: true, showRetry: false });
+    } catch (error) {
+        if (token !== aiRequestToken) return;
+        console.error('ERRO DETALHADO DA API:', error);
+        if (cachedGeneral) {
+            renderAiFeedback('Explicação da IA · Offline', cachedGeneral, { animate: true, showRetry: false });
+            return;
+        }
+        lastFailedAiAction = () => explicarErroComIA(letraErrada);
+        renderAiFeedback('Explicação da IA indisponível', error.message || 'Falha de conexão com a IA.', {
+            animate: false,
+            showRetry: true,
+        });
+    }
+}
+
+async function prepareCollectionOfflineAi() {
+    if (offlinePrepState.running || !gameData.selectedCollectionKey) return;
+    const col = findMergedCollection(gameData.selectedCollectionKey);
+    if (!col || col.questions.length === 0) return;
+
+    const initialCoverage = countCollectionOfflineAiCoverage(col.questions, aiCache);
+    if (initialCoverage.ready === initialCoverage.total) {
+        showBanner(
+            'question-bank-feedback',
+            `Todas as ${initialCoverage.total} questões de "${col.name}" já estão com dicas e explicações da IA salvas para uso offline.`,
+            'success',
+        );
+        return;
+    }
+
+    offlinePrepState = {
+        running: true,
+        collectionKey: col.key,
+        done: initialCoverage.ready,
+        total: col.questions.length,
+    };
+    renderQuestionsPool();
+    showBanner(
+        'question-bank-feedback',
+        `Preparando dicas e explicações da IA para "${col.name}" (${offlinePrepState.done}/${offlinePrepState.total})...`,
+        'info',
+    );
+
+    try {
+        for (const q of col.questions) {
+            const oracleKey = getAiCacheKey(q, 'oracle');
+            const explainKey = getAiCacheKey(q, 'explain_general');
+            const alreadyHadBoth = Boolean(aiCache[oracleKey] && aiCache[explainKey]);
+
+            if (!aiCache[oracleKey]) {
+                const hintText = await requestGeminiText(buildOraclePrompt(q), {
+                    maxAttempts: 2,
+                    timeoutMs: 15000,
+                });
+                aiCache[oracleKey] = hintText;
+                saveAiCache();
+            }
+
+            if (!aiCache[explainKey]) {
+                const explainText = await requestGeminiText(buildGeneralExplanationPrompt(q), {
+                    maxAttempts: 2,
+                    timeoutMs: 15000,
+                });
+                aiCache[explainKey] = explainText;
+                saveAiCache();
+            }
+
+            if (!alreadyHadBoth) {
+                offlinePrepState.done += 1;
+                renderQuestionsPool();
+                showBanner(
+                    'question-bank-feedback',
+                    `Preparando IA offline para "${col.name}" (${offlinePrepState.done}/${offlinePrepState.total})...`,
+                    'info',
+                );
+            }
+        }
+
+        const finalCoverage = countCollectionOfflineAiCoverage(col.questions, aiCache);
+        showBanner(
+            'question-bank-feedback',
+            `IA offline pronta para ${finalCoverage.ready} de ${finalCoverage.total} questões de "${col.name}". Agora funciona na escola mesmo sem internet.`,
+            'success',
+        );
+    } catch (error) {
+        console.error('Erro ao preparar IA offline:', error);
+        const partial = countCollectionOfflineAiCoverage(col.questions, aiCache);
+        showBanner(
+            'question-bank-feedback',
+            `Preparação interrompida (${partial.ready}/${partial.total} salvas): ${error.message || 'falha de conexão.'}`,
+            'warning',
+        );
+    } finally {
+        offlinePrepState = { running: false, collectionKey: '', done: 0, total: 0 };
+        renderQuestionsPool();
+    }
+}
+
+// ==========================================
+// 8. PACOTE OFFLINE (EXPORTAR / IMPORTAR)
+// ==========================================
+function setOfflineBackupFeedback(message, isError = false) {
+    const el = document.getElementById('offline-backup-feedback');
+    if (!el) return;
+    if (!message) {
+        el.textContent = '';
+        el.classList.add('hidden');
+        return;
+    }
+    el.textContent = message;
+    el.className = `text-xs leading-relaxed ${isError ? 'text-[var(--danger-text)]' : 'text-brand'}`;
+    el.classList.remove('hidden');
+}
+
+function exportOfflineBackup() {
+    const allCollections = {};
+    for (const col of getMergedCollections()) {
+        allCollections[col.name] = col.questions.map((q) => ({
+            type: getQuestionType(q),
+            text: q.text,
+            options: q.options,
+            correct: q.correct,
+        }));
+    }
+
+    const payload = buildOfflineBackupPayload(allCollections, aiCache);
+    const json = JSON.stringify(payload, null, 2);
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const dateSlug = new Date().toISOString().slice(0, 10);
+    a.href = url;
+    a.download = `biomatch-offline-${dateSlug}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+
+    const cacheCount = Object.keys(payload.aiCache).length;
+    const colCount = Object.keys(payload.collections).length;
+    setOfflineBackupFeedback(`Pacote salvo: ${colCount} coleção(ões) e ${cacheCount} resposta(s) de IA offline.`);
+}
+
+function triggerOfflineImport() {
+    const input = document.getElementById('offline-backup-file');
+    if (!input) return;
+    input.value = '';
+    input.click();
+}
+
+async function handleOfflineBackupImport(event) {
+    const file = event?.target?.files?.[0];
+    if (!file) return;
+
+    try {
+        const text = await file.text();
+        const parsed = JSON.parse(text);
+        const merged = mergeOfflineBackupPayload(gameData.collections, aiCache, parsed);
+        if (!merged.valid) {
+            setOfflineBackupFeedback(merged.error || 'Arquivo de backup inválido.', true);
+            return;
+        }
+        gameData.collections = merged.collections;
+        aiCache = merged.aiCache;
+        saveToStorage();
+        saveAiCache();
+        updateUI();
+        setOfflineBackupFeedback(
+            `Importado com sucesso: +${merged.stats.importedQuestions} questão(ões) e ${merged.stats.importedCacheEntries} resposta(s) de IA offline.`,
+        );
+    } catch {
+        setOfflineBackupFeedback('Não foi possível ler este arquivo. Escolha um .json exportado pelo Bio-Match.', true);
+    }
 }
 
 Object.assign(window, {
@@ -1712,6 +2110,7 @@ Object.assign(window, {
     removeComposerOption,
     toggleQuestionDetails,
     toggleAllQuestionDetails,
+    prepareCollectionOfflineAi,
     addQuestion,
     deleteQuestion,
     updateManualScore,
@@ -1727,6 +2126,7 @@ Object.assign(window, {
     toggleCountdown,
     verificarResposta,
     usarOraculo,
+    retryLastAiRequest,
     handleAdminLogin,
     handleAdminLogout,
     refreshGlobalBank,
@@ -1736,6 +2136,9 @@ Object.assign(window, {
     setSoundEnabled,
     setRoundDuration,
     setTextScale,
+    exportOfflineBackup,
+    triggerOfflineImport,
+    handleOfflineBackupImport,
     promptResetScores,
     cancelResetScores,
     confirmResetScores,

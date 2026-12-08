@@ -1,8 +1,8 @@
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { GoogleGenAI } from '@google/genai';
-import { validateGeminiPrompt, isAllowedOrigin } from './lib/game-logic.js';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import { validateGeminiPrompt, isAllowedOrigin, isRetryableHttpStatus } from './lib/game-logic.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -11,9 +11,63 @@ const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = '0.0.0.0';
 const GEMINI_MODEL = 'gemini-4-hydrogen';
+const MAX_PROMPT_CACHE = 250;
+const MAX_SERVER_RETRIES = 3;
 
 let cachedAiClient = null;
 let cachedApiKey = null;
+const serverPromptCache = new Map();
+
+function getCachedPromptResponse(prompt) {
+    if (!serverPromptCache.has(prompt)) return null;
+    const value = serverPromptCache.get(prompt);
+    serverPromptCache.delete(prompt);
+    serverPromptCache.set(prompt, value);
+    return value;
+}
+
+function setCachedPromptResponse(prompt, text) {
+    if (serverPromptCache.has(prompt)) {
+        serverPromptCache.delete(prompt);
+    } else if (serverPromptCache.size >= MAX_PROMPT_CACHE) {
+        const oldestKey = serverPromptCache.keys().next().value;
+        if (oldestKey !== undefined) serverPromptCache.delete(oldestKey);
+    }
+    serverPromptCache.set(prompt, text);
+}
+
+function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function generateGeminiTextWithRetry(ai, prompt) {
+    let lastError = null;
+    for (let attempt = 1; attempt <= MAX_SERVER_RETRIES; attempt += 1) {
+        try {
+            const response = await ai.models.generateContent({
+                model: GEMINI_MODEL,
+                contents: prompt,
+                config: {
+                    thinkingConfig: {
+                        thinkingLevel: ThinkingLevel.LOW,
+                    },
+                },
+            });
+            return response.text?.trim() || '';
+        } catch (error) {
+            lastError = error;
+            const status = Number(error?.status) || 0;
+            const isNetworkError = status === 0;
+            const shouldRetry = attempt < MAX_SERVER_RETRIES && (isNetworkError || isRetryableHttpStatus(status));
+            if (!shouldRetry) {
+                throw error;
+            }
+            const delayMs = 450 * (2 ** (attempt - 1)) + Math.floor(Math.random() * 180);
+            await sleep(delayMs);
+        }
+    }
+    throw lastError;
+}
 
 function getGeminiClient() {
     const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -51,7 +105,11 @@ app.use('/api', (req, res, next) => {
 });
 
 app.get('/api/health', (_req, res) => {
-    res.json({ status: 'ok' });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+        status: 'ok',
+        aiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+    });
 });
 
 app.post('/api/gemini', async (req, res) => {
@@ -60,27 +118,29 @@ app.post('/api/gemini', async (req, res) => {
         return res.status(400).json({ error: validation.error });
     }
 
+    const cached = getCachedPromptResponse(validation.prompt);
+    if (cached) {
+        return res.json({ text: cached, cached: true });
+    }
+
     const ai = getGeminiClient();
     if (!ai) {
         return res.status(503).json({
             error: 'Serviço de IA indisponível: configure GEMINI_API_KEY em Settings > Secrets.',
+            retryable: false,
         });
     }
 
     try {
-        const response = await ai.models.generateContent({
-            model: GEMINI_MODEL,
-            contents: validation.prompt,
-        });
-
-        const text = response.text?.trim();
+        const text = await generateGeminiTextWithRetry(ai, validation.prompt);
         if (!text) {
             return res.status(502).json({
                 error: 'O Oráculo não conseguiu gerar uma resposta clara.',
             });
         }
 
-        return res.json({ text });
+        setCachedPromptResponse(validation.prompt, text);
+        return res.json({ text, cached: false });
     } catch (error) {
         const status = Number(error?.status) || 500;
         console.error('Erro na chamada Gemini API:', error?.message || error);
