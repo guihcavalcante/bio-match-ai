@@ -88,7 +88,7 @@ function getGeminiClient() {
     return cachedAiClient;
 }
 
-app.use(express.json({ limit: '16kb' }));
+app.use(express.json({ limit: '128kb' }));
 
 app.use('/api', (req, res, next) => {
     const origin = req.headers.origin;

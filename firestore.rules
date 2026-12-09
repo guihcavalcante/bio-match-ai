@@ -139,7 +139,7 @@ service cloud.firestore {
     function isValidPortalQuestion(data, parentCollectionId) {
       return isValidId(data.collectionId) &&
         data.collectionId == parentCollectionId &&
-        data.text is string && data.text.size() >= 1 && data.text.size() <= 500 &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 50000 &&
         data.visibility == 'public' &&
         isValidId(data.createdBy) &&
         data.createdAt is timestamp &&

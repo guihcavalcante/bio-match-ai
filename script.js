@@ -1182,7 +1182,7 @@ function renderQuestionsPool() {
                 <div class="flex flex-wrap sm:flex-nowrap items-start justify-between gap-3">
                     <div class="min-w-0 space-y-0.5">
                         <p class="text-xs text-muted">Questão ${i + 1} · ${scopeText} · ${typeText}</p>
-                        <h3 class="text-[15px] font-semibold text-primary leading-snug break-words">${escapeHtml(q.text)}</h3>
+                        <h3 class="text-[15px] font-semibold text-primary leading-snug break-words whitespace-pre-line">${escapeHtml(q.text)}</h3>
                     </div>
                     <div class="flex items-center gap-1.5 shrink-0">
                         ${detailsBtn}
@@ -1515,7 +1515,15 @@ function drawQuestion(teamIdx) {
 
     document.getElementById('game-questions-counter').innerText =
         `Questão ${activeGame.questionNumber} de ${activeGame.totalQuestions}`;
-    document.getElementById('game-question-text').innerText = activeGame.currentQuestion.text;
+    const qTextEl = document.getElementById('game-question-text');
+    if (qTextEl) {
+        const qText = activeGame.currentQuestion.text || '';
+        const isLongStatement = qText.length > 260;
+        qTextEl.className = isLongStatement
+            ? 'font-sans text-base sm:text-lg font-semibold text-primary leading-relaxed break-words whitespace-pre-line'
+            : 'font-heading text-2xl sm:text-[30px] font-bold text-primary leading-snug tracking-tight break-words whitespace-pre-line [text-wrap:balance]';
+        qTextEl.textContent = qText;
+    }
 
     const oracleBtn = document.getElementById('btn-oraculo');
     if (oracleBtn) oracleBtn.disabled = false;

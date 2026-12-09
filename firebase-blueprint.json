@@ -52,7 +52,7 @@
           "type": "string",
           "description": "Question statement text.",
           "minLength": 1,
-          "maxLength": 500
+          "maxLength": 50000
         },
         "optionA": {
           "type": "string",
