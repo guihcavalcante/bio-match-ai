@@ -13,12 +13,15 @@ import {
     buildOraclePrompt,
     buildErrorExplanationPrompt,
     buildGeneralExplanationPrompt,
+    OFFLINE_BATCH_SIZE,
+    chunkArray,
     getAiCacheKey,
     countCollectionOfflineAiCoverage,
     isRetryableHttpStatus,
     classifyGeminiClientError,
     resolveGeminiApiUrl,
     resolveHealthApiUrl,
+    resolveGeminiBatchApiUrl,
     validateCollectionName,
     validateQuestionInput,
     mergePortalAndLocalCollections,
@@ -219,9 +222,11 @@ let aiRequestToken = 0;
 let lastFailedAiAction = null;
 let offlinePrepState = {
     running: false,
+    cancelRequested: false,
     collectionKey: '',
     done: 0,
     total: 0,
+    cooldownSeconds: 0,
 };
 let expandedQuestionIndices = new Set();
 let showAllQuestionDetails = false;
@@ -1073,6 +1078,7 @@ function renderQuestionsPool() {
     const toggleBtn = document.getElementById('btn-toggle-composer');
     const detailsAllBtn = document.getElementById('btn-toggle-all-details');
     const offlineAiBtn = document.getElementById('btn-prepare-offline-ai');
+    const cancelOfflineBtn = document.getElementById('btn-cancel-offline-ai');
     const formEl = document.getElementById('form-add-question');
 
     const col = gameData.selectedCollectionKey ? findMergedCollection(gameData.selectedCollectionKey) : null;
@@ -1083,6 +1089,7 @@ function renderQuestionsPool() {
         toggleBtn?.classList.add('hidden');
         detailsAllBtn?.classList.add('hidden');
         offlineAiBtn?.classList.add('hidden');
+        cancelOfflineBtn?.classList.add('hidden');
         formEl?.classList.add('hidden');
         composerOpen = false;
         if (poolEl) {
@@ -1107,7 +1114,9 @@ function renderQuestionsPool() {
         offlineAiBtn.classList.toggle('hidden', qCount === 0);
         const isPreparingThis = offlinePrepState.running && offlinePrepState.collectionKey === col.key;
         offlineAiBtn.disabled = offlinePrepState.running;
-        if (isPreparingThis) {
+        if (isPreparingThis && offlinePrepState.cooldownSeconds > 0) {
+            offlineAiBtn.textContent = `Aguardando ${offlinePrepState.cooldownSeconds}s (${offlinePrepState.done}/${offlinePrepState.total})`;
+        } else if (isPreparingThis) {
             offlineAiBtn.textContent = `Preparando IA (${offlinePrepState.done}/${offlinePrepState.total})...`;
         } else if (coverage.total > 0 && coverage.ready === coverage.total) {
             offlineAiBtn.textContent = `IA offline pronta (${coverage.ready}/${coverage.total})`;
@@ -1116,6 +1125,12 @@ function renderQuestionsPool() {
         } else {
             offlineAiBtn.textContent = 'Preparar IA offline';
         }
+    }
+    if (cancelOfflineBtn) {
+        const showCancel = offlinePrepState.running && offlinePrepState.collectionKey === col.key;
+        cancelOfflineBtn.classList.toggle('hidden', !showCancel);
+        cancelOfflineBtn.disabled = offlinePrepState.cancelRequested;
+        cancelOfflineBtn.textContent = offlinePrepState.cancelRequested ? 'Parando...' : 'Parar';
     }
     if (detailsAllBtn) {
         detailsAllBtn.classList.toggle('hidden', qCount === 0);
@@ -1746,6 +1761,7 @@ async function requestGeminiText(prompt, options = {}) {
                 const err = new Error(data?.error || `Erro ${response.status} ao consultar o Oráculo.`);
                 err.status = response.status;
                 err.retryable = data?.retryable !== false && isRetryableHttpStatus(response.status);
+                err.retryAfterSeconds = Number(data?.retryAfterSeconds) || 0;
                 throw err;
             }
 
@@ -1768,8 +1784,9 @@ async function requestGeminiText(prompt, options = {}) {
             lastError = new Error(classified.message);
             lastError.status = error?.status;
             lastError.code = error?.code;
+            lastError.retryAfterSeconds = error?.retryAfterSeconds || 0;
 
-            if (attempt < maxAttempts && classified.retryable) {
+            if (attempt < maxAttempts && classified.retryable && error?.status !== 429) {
                 if (onRetry) onRetry(attempt + 1, maxAttempts);
                 await delayMs(900 * attempt);
                 continue;
@@ -1779,6 +1796,58 @@ async function requestGeminiText(prompt, options = {}) {
     }
 
     throw lastError || new Error('Falha de conexão com a IA.');
+}
+
+async function requestGeminiBatch(items, { timeoutMs = 45000 } = {}) {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        const offlineErr = new Error('Sem conexão com a internet no momento.');
+        offlineErr.isNetwork = true;
+        throw offlineErr;
+    }
+
+    const batchUrl = resolveGeminiBatchApiUrl(window.location.hostname);
+    const isSameOrigin = batchUrl.startsWith('/');
+    const controller = new AbortController();
+    const timerId = setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+        const response = await fetch(batchUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: isSameOrigin ? 'same-origin' : 'omit',
+            body: JSON.stringify({ items }),
+            signal: controller.signal,
+        });
+        clearTimeout(timerId);
+
+        const contentType = response.headers.get('content-type') || '';
+        const isJson = contentType.toLowerCase().includes('application/json');
+        const data = isJson ? await response.json().catch(() => null) : null;
+
+        if (!response.ok) {
+            const err = new Error(data?.error || `Erro ${response.status} ao preparar lote de IA.`);
+            err.status = response.status;
+            err.retryable = data?.retryable !== false && isRetryableHttpStatus(response.status);
+            err.retryAfterSeconds = Number(data?.retryAfterSeconds) || 0;
+            throw err;
+        }
+
+        if (!isJson || !Array.isArray(data?.results)) {
+            const nonJsonErr = new Error('Resposta inesperada no lote da IA.');
+            nonJsonErr.code = 'NON_JSON_RESPONSE';
+            throw nonJsonErr;
+        }
+        return data.results;
+    } catch (error) {
+        clearTimeout(timerId);
+        const classified = classifyGeminiClientError(error);
+        const wrapped = new Error(classified.message);
+        wrapped.status = error?.status;
+        wrapped.code = error?.code;
+        wrapped.retryable = classified.retryable;
+        wrapped.retryAfterSeconds = error?.retryAfterSeconds || 0;
+        throw wrapped;
+    }
 }
 
 function renderAiFeedback(titleText, text, { animate = false, showRetry = false } = {}) {
@@ -1948,6 +2017,30 @@ async function explicarErroComIA(letraErrada) {
     }
 }
 
+function cancelOfflineAiPrep() {
+    if (!offlinePrepState.running) return;
+    offlinePrepState.cancelRequested = true;
+    renderQuestionsPool();
+}
+
+async function waitOfflineCooldown(seconds, colName) {
+    const totalSecs = Math.max(5, Math.min(65, Math.ceil(seconds || 20)));
+    for (let left = totalSecs; left > 0; left -= 1) {
+        if (offlinePrepState.cancelRequested) return false;
+        offlinePrepState.cooldownSeconds = left;
+        renderQuestionsPool();
+        showBanner(
+            'question-bank-feedback',
+            `Limite por minuto da IA atingido — retomando "${colName}" automaticamente em ${left}s (${offlinePrepState.done}/${offlinePrepState.total} salvas)...`,
+            'info',
+        );
+        await delayMs(1000);
+    }
+    offlinePrepState.cooldownSeconds = 0;
+    renderQuestionsPool();
+    return !offlinePrepState.cancelRequested;
+}
+
 async function prepareCollectionOfflineAi() {
     if (offlinePrepState.running || !gameData.selectedCollectionKey) return;
     const col = findMergedCollection(gameData.selectedCollectionKey);
@@ -1965,68 +2058,174 @@ async function prepareCollectionOfflineAi() {
 
     offlinePrepState = {
         running: true,
+        cancelRequested: false,
         collectionKey: col.key,
         done: initialCoverage.ready,
         total: col.questions.length,
+        cooldownSeconds: 0,
     };
     renderQuestionsPool();
+
+    const pendingEntries = col.questions
+        .map((q, idx) => ({
+            id: `q_${idx}`,
+            question: q,
+            oracleKey: getAiCacheKey(q, 'oracle'),
+            explainKey: getAiCacheKey(q, 'explain_general'),
+        }))
+        .filter((entry) => !aiCache[entry.oracleKey] || !aiCache[entry.explainKey]);
+
+    const batches = chunkArray(pendingEntries, OFFLINE_BATCH_SIZE);
+    const MAX_COOLDOWN_WAITS = 6;
+    let cooldownWaitsUsed = 0;
+    let useSingleFallback = false;
+
     showBanner(
         'question-bank-feedback',
-        `Preparando dicas e explicações da IA para "${col.name}" (${offlinePrepState.done}/${offlinePrepState.total})...`,
+        `Preparando IA em lotes econômicos para "${col.name}" (${offlinePrepState.done}/${offlinePrepState.total})...`,
         'info',
     );
 
     try {
-        for (const q of col.questions) {
-            const oracleKey = getAiCacheKey(q, 'oracle');
-            const explainKey = getAiCacheKey(q, 'explain_general');
-            const alreadyHadBoth = Boolean(aiCache[oracleKey] && aiCache[explainKey]);
+        for (let bIdx = 0; bIdx < batches.length; bIdx += 1) {
+            if (offlinePrepState.cancelRequested) break;
+            const batch = batches[bIdx];
 
-            if (!aiCache[oracleKey]) {
-                const hintText = await requestGeminiText(buildOraclePrompt(q), {
-                    maxAttempts: 2,
-                    timeoutMs: 30000,
-                });
-                aiCache[oracleKey] = hintText;
-                saveAiCache();
+            if (!useSingleFallback) {
+                let batchCompleted = false;
+                while (!batchCompleted && !offlinePrepState.cancelRequested) {
+                    const payloadItems = batch.map((entry) => ({
+                        id: entry.id,
+                        type: getQuestionType(entry.question),
+                        text: entry.question.text,
+                        options: entry.question.options,
+                        correct: entry.question.correct,
+                    }));
+
+                    try {
+                        const results = await requestGeminiBatch(payloadItems, { timeoutMs: 45000 });
+                        const byId = new Map(results.map((r) => [r.id, r]));
+
+                        for (const entry of batch) {
+                            const resItem = byId.get(entry.id);
+                            if (resItem?.oracleHint && !aiCache[entry.oracleKey]) {
+                                aiCache[entry.oracleKey] = resItem.oracleHint;
+                            }
+                            if (resItem?.explanation && !aiCache[entry.explainKey]) {
+                                aiCache[entry.explainKey] = resItem.explanation;
+                            }
+                        }
+                        saveAiCache();
+                        offlinePrepState.done = countCollectionOfflineAiCoverage(col.questions, aiCache).ready;
+                        renderQuestionsPool();
+                        showBanner(
+                            'question-bank-feedback',
+                            `Preparando IA em lotes para "${col.name}" (${offlinePrepState.done}/${offlinePrepState.total} salvas)...`,
+                            'info',
+                        );
+                        batchCompleted = true;
+                    } catch (error) {
+                        // Older server without /api/gemini/batch -> switch cleanly to paced single calls
+                        if (error?.status === 404) {
+                            useSingleFallback = true;
+                            break;
+                        }
+                        if (error?.status === 429 && cooldownWaitsUsed < MAX_COOLDOWN_WAITS) {
+                            cooldownWaitsUsed += 1;
+                            const waitSec = error.retryAfterSeconds || Math.min(20 + cooldownWaitsUsed * 8, 60);
+                            const shouldContinue = await waitOfflineCooldown(waitSec, col.name);
+                            if (!shouldContinue) break;
+                            continue;
+                        }
+                        throw error;
+                    }
+                }
+
+                if (!useSingleFallback && bIdx < batches.length - 1 && !offlinePrepState.cancelRequested) {
+                    await delayMs(2800);
+                }
             }
 
-            if (!aiCache[explainKey]) {
-                const explainText = await requestGeminiText(buildGeneralExplanationPrompt(q), {
-                    maxAttempts: 2,
-                    timeoutMs: 30000,
-                });
-                aiCache[explainKey] = explainText;
-                saveAiCache();
-            }
-
-            if (!alreadyHadBoth) {
-                offlinePrepState.done += 1;
+            // Fallback path: either /api/gemini/batch returned 404, or a specific item in the batch missed a field
+            for (const entry of batch) {
+                if (offlinePrepState.cancelRequested) break;
+                const steps = [
+                    { key: entry.oracleKey, prompt: buildOraclePrompt(entry.question) },
+                    { key: entry.explainKey, prompt: buildGeneralExplanationPrompt(entry.question) },
+                ];
+                for (const step of steps) {
+                    if (offlinePrepState.cancelRequested || aiCache[step.key]) continue;
+                    let saved = false;
+                    while (!saved && !offlinePrepState.cancelRequested) {
+                        try {
+                            const text = await requestGeminiText(step.prompt, {
+                                maxAttempts: 2,
+                                timeoutMs: 30000,
+                            });
+                            aiCache[step.key] = text;
+                            saveAiCache();
+                            saved = true;
+                        } catch (error) {
+                            if (error?.status === 429 && cooldownWaitsUsed < MAX_COOLDOWN_WAITS) {
+                                cooldownWaitsUsed += 1;
+                                const waitSec = error.retryAfterSeconds || Math.min(20 + cooldownWaitsUsed * 8, 60);
+                                const shouldContinue = await waitOfflineCooldown(waitSec, col.name);
+                                if (!shouldContinue) break;
+                                continue;
+                            }
+                            throw error;
+                        }
+                    }
+                    if (!offlinePrepState.cancelRequested) {
+                        await delayMs(2200);
+                    }
+                }
+                offlinePrepState.done = countCollectionOfflineAiCoverage(col.questions, aiCache).ready;
                 renderQuestionsPool();
-                showBanner(
-                    'question-bank-feedback',
-                    `Preparando IA offline para "${col.name}" (${offlinePrepState.done}/${offlinePrepState.total})...`,
-                    'info',
-                );
             }
         }
 
         const finalCoverage = countCollectionOfflineAiCoverage(col.questions, aiCache);
-        showBanner(
-            'question-bank-feedback',
-            `IA offline pronta para ${finalCoverage.ready} de ${finalCoverage.total} questões de "${col.name}". Agora funciona na escola mesmo sem internet.`,
-            'success',
-        );
+        if (offlinePrepState.cancelRequested) {
+            showBanner(
+                'question-bank-feedback',
+                `Preparação pausada (${finalCoverage.ready}/${finalCoverage.total} salvas). Clique em "Preparar IA offline" depois para continuar de onde parou.`,
+                'info',
+            );
+        } else if (finalCoverage.ready === finalCoverage.total) {
+            showBanner(
+                'question-bank-feedback',
+                `IA offline pronta para todas as ${finalCoverage.total} questões de "${col.name}". Agora funciona na escola mesmo sem internet.`,
+                'success',
+            );
+        } else {
+            showBanner(
+                'question-bank-feedback',
+                `Preparação concluída parcialmente (${finalCoverage.ready}/${finalCoverage.total} salvas). Clique novamente para completar as restantes.`,
+                'warning',
+            );
+        }
     } catch (error) {
         console.warn('Preparação offline da IA interrompida:', error?.message || error);
         const partial = countCollectionOfflineAiCoverage(col.questions, aiCache);
+        const quotaHint =
+            error?.status === 429
+                ? ' A cota diária gratuita da chave Gemini pode ter se esgotado; aguarde a renovação ou selecione uma chave com faturamento em Settings > Secrets.'
+                : '';
         showBanner(
             'question-bank-feedback',
-            `Preparação interrompida (${partial.ready}/${partial.total} salvas): ${error.message || 'falha de conexão.'}`,
+            `Preparação pausada (${partial.ready}/${partial.total} já salvas — nada foi perdido): ${error.message || 'falha de conexão.'}${quotaHint}`,
             'warning',
         );
     } finally {
-        offlinePrepState = { running: false, collectionKey: '', done: 0, total: 0 };
+        offlinePrepState = {
+            running: false,
+            cancelRequested: false,
+            collectionKey: '',
+            done: 0,
+            total: 0,
+            cooldownSeconds: 0,
+        };
         renderQuestionsPool();
     }
 }
@@ -2124,6 +2323,7 @@ Object.assign(window, {
     toggleQuestionDetails,
     toggleAllQuestionDetails,
     prepareCollectionOfflineAi,
+    cancelOfflineAiPrep,
     addQuestion,
     deleteQuestion,
     updateManualScore,

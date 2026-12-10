@@ -1,8 +1,15 @@
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { GoogleGenAI, ThinkingLevel } from '@google/genai';
-import { validateGeminiPrompt, isAllowedOrigin, isRetryableHttpStatus } from './lib/game-logic.js';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import {
+    validateGeminiPrompt,
+    validateBatchItems,
+    buildBatchOfflinePrompt,
+    parseRetryAfterSeconds,
+    isAllowedOrigin,
+    isRetryableHttpStatus,
+} from './lib/game-logic.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -10,63 +17,109 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = '0.0.0.0';
-const GEMINI_MODEL = 'gemini-4-hydrogen';
-const MAX_PROMPT_CACHE = 250;
+const GEMINI_MODEL_POOL = Object.freeze(['gemini-4-hydrogen', 'gemini-3.1-flash-lite']);
+const MAX_PROMPT_CACHE = 300;
 const MAX_SERVER_RETRIES = 2;
 
 let cachedAiClient = null;
 let cachedApiKey = null;
 const serverPromptCache = new Map();
 
-function getCachedPromptResponse(prompt) {
-    if (!serverPromptCache.has(prompt)) return null;
-    const value = serverPromptCache.get(prompt);
-    serverPromptCache.delete(prompt);
-    serverPromptCache.set(prompt, value);
+function getCachedPromptResponse(key) {
+    if (!serverPromptCache.has(key)) return null;
+    const value = serverPromptCache.get(key);
+    serverPromptCache.delete(key);
+    serverPromptCache.set(key, value);
     return value;
 }
 
-function setCachedPromptResponse(prompt, text) {
-    if (serverPromptCache.has(prompt)) {
-        serverPromptCache.delete(prompt);
+function setCachedPromptResponse(key, value) {
+    if (serverPromptCache.has(key)) {
+        serverPromptCache.delete(key);
     } else if (serverPromptCache.size >= MAX_PROMPT_CACHE) {
         const oldestKey = serverPromptCache.keys().next().value;
         if (oldestKey !== undefined) serverPromptCache.delete(oldestKey);
     }
-    serverPromptCache.set(prompt, text);
+    serverPromptCache.set(key, value);
 }
 
 function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function generateGeminiTextWithRetry(ai, prompt) {
+function getThinkingConfigForModel(model) {
+    return model === 'gemini-3.1-flash-lite'
+        ? { thinkingLevel: ThinkingLevel.MINIMAL }
+        : { thinkingLevel: ThinkingLevel.LOW };
+}
+
+async function generateAcrossModelPool(ai, contents, extraConfig = {}) {
     let lastError = null;
-    for (let attempt = 1; attempt <= MAX_SERVER_RETRIES; attempt += 1) {
-        try {
-            const response = await ai.models.generateContent({
-                model: GEMINI_MODEL,
-                contents: prompt,
-                config: {
-                    thinkingConfig: {
-                        thinkingLevel: ThinkingLevel.LOW,
+    for (const model of GEMINI_MODEL_POOL) {
+        for (let attempt = 1; attempt <= MAX_SERVER_RETRIES; attempt += 1) {
+            try {
+                const response = await ai.models.generateContent({
+                    model,
+                    contents,
+                    config: {
+                        thinkingConfig: getThinkingConfigForModel(model),
+                        ...extraConfig,
                     },
-                },
-            });
-            return response.text?.trim() || '';
-        } catch (error) {
-            lastError = error;
-            const status = Number(error?.status) || 0;
-            const isNetworkError = status === 0;
-            const shouldRetry = attempt < MAX_SERVER_RETRIES && (isNetworkError || isRetryableHttpStatus(status));
-            if (!shouldRetry) {
-                throw error;
+                });
+                const text = response.text?.trim() || '';
+                if (text) {
+                    return { text, model };
+                }
+                throw new Error('Resposta vazia do modelo.');
+            } catch (error) {
+                lastError = error;
+                const status = Number(error?.status) || 0;
+                // Auth / invalid request errors should fail immediately without switching models
+                if (status === 400 || status === 403) {
+                    throw error;
+                }
+                // On 429 rate-limit, immediately switch to the next free-tier model in the pool
+                if (status === 429) {
+                    break;
+                }
+                const isNetworkError = status === 0;
+                const shouldRetrySameModel =
+                    attempt < MAX_SERVER_RETRIES && (isNetworkError || isRetryableHttpStatus(status));
+                if (shouldRetrySameModel) {
+                    const delayMs = 450 * (2 ** (attempt - 1)) + Math.floor(Math.random() * 180);
+                    await sleep(delayMs);
+                    continue;
+                }
+                break;
             }
-            const delayMs = 450 * (2 ** (attempt - 1)) + Math.floor(Math.random() * 180);
-            await sleep(delayMs);
         }
     }
     throw lastError;
+}
+
+function sendGeminiErrorResponse(res, error) {
+    const status = Number(error?.status) || 500;
+    console.error('Erro na chamada Gemini API:', error?.message || error);
+
+    if (status === 400 || status === 403) {
+        return res.status(status).json({
+            error: 'Falha de autenticação na API Gemini. Verifique sua chave em Settings > Secrets.',
+            retryable: false,
+        });
+    }
+    if (status === 429) {
+        const retryAfterSeconds = parseRetryAfterSeconds(error?.message, 20);
+        res.setHeader('Retry-After', String(retryAfterSeconds));
+        return res.status(429).json({
+            error: `Limite temporário de requisições da IA atingido. Aguardando ${retryAfterSeconds}s para tentar novamente.`,
+            retryable: true,
+            retryAfterSeconds,
+        });
+    }
+    return res.status(502).json({
+        error: 'Falha de conexão com o núcleo de IA. Tente novamente.',
+        retryable: true,
+    });
 }
 
 function getGeminiClient() {
@@ -118,7 +171,7 @@ app.get('/api/health', (_req, res) => {
 app.post('/api/gemini', async (req, res) => {
     const validation = validateGeminiPrompt(req.body?.prompt);
     if (!validation.valid) {
-        return res.status(400).json({ error: validation.error });
+        return res.status(400).json({ error: validation.error, retryable: false });
     }
 
     const cached = getCachedPromptResponse(validation.prompt);
@@ -135,35 +188,85 @@ app.post('/api/gemini', async (req, res) => {
     }
 
     try {
-        const text = await generateGeminiTextWithRetry(ai, validation.prompt);
-        if (!text) {
-            return res.status(502).json({
-                error: 'O Oráculo não conseguiu gerar uma resposta clara.',
-            });
-        }
-
+        const { text, model } = await generateAcrossModelPool(ai, validation.prompt);
         setCachedPromptResponse(validation.prompt, text);
-        return res.json({ text, cached: false });
+        return res.json({ text, cached: false, model });
     } catch (error) {
-        const status = Number(error?.status) || 500;
-        console.error('Erro na chamada Gemini API:', error?.message || error);
+        return sendGeminiErrorResponse(res, error);
+    }
+});
 
-        if (status === 400 || status === 403) {
-            return res.status(status).json({
-                error: 'Falha de autenticação na API Gemini. Verifique sua chave em Settings > Secrets.',
-                retryable: false,
-            });
-        }
-        if (status === 429) {
-            return res.status(429).json({
-                error: 'Limite de requisições da IA atingido. Tente novamente em instantes.',
+const BATCH_RESPONSE_SCHEMA = {
+    type: Type.ARRAY,
+    items: {
+        type: Type.OBJECT,
+        properties: {
+            id: { type: Type.STRING },
+            oracleHint: { type: Type.STRING },
+            explanation: { type: Type.STRING },
+        },
+        required: ['id', 'oracleHint', 'explanation'],
+    },
+};
+
+app.post('/api/gemini/batch', async (req, res) => {
+    const validation = validateBatchItems(req.body?.items);
+    if (!validation.valid) {
+        return res.status(400).json({ error: validation.error, retryable: false });
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+        return res.status(503).json({
+            error: 'Serviço de IA indisponível: configure GEMINI_API_KEY em Settings > Secrets.',
+            retryable: false,
+        });
+    }
+
+    try {
+        const prompt = buildBatchOfflinePrompt(validation.items);
+        const { text, model } = await generateAcrossModelPool(ai, prompt, {
+            responseMimeType: 'application/json',
+            responseSchema: BATCH_RESPONSE_SCHEMA,
+        });
+
+        let parsed;
+        try {
+            parsed = JSON.parse(text);
+        } catch {
+            return res.status(502).json({
+                error: 'A IA retornou um formato inesperado no lote. Tentando novamente...',
                 retryable: true,
             });
         }
-        return res.status(502).json({
-            error: 'Falha de conexão com o núcleo de IA. Tente novamente.',
-            retryable: true,
-        });
+
+        if (!Array.isArray(parsed)) {
+            return res.status(502).json({
+                error: 'Resposta de lote inválida da IA. Tentando novamente...',
+                retryable: true,
+            });
+        }
+
+        const validIds = new Set(validation.items.map((item) => item.id));
+        const results = parsed
+            .filter((entry) => entry && typeof entry.id === 'string' && validIds.has(entry.id))
+            .map((entry) => ({
+                id: entry.id,
+                oracleHint: typeof entry.oracleHint === 'string' ? entry.oracleHint.trim() : '',
+                explanation: typeof entry.explanation === 'string' ? entry.explanation.trim() : '',
+            }))
+            .filter((entry) => entry.oracleHint || entry.explanation);
+
+        if (results.length === 0) {
+            return res.status(502).json({
+                error: 'Nenhuma resposta aproveitável retornada neste lote.',
+                retryable: true,
+            });
+        }
+
+        return res.json({ results, model });
+    } catch (error) {
+        return sendGeminiErrorResponse(res, error);
     }
 });
 
